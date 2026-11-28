@@ -8784,27 +8784,30 @@ def folder_coauthor_parts(name: str) -> list[str]:
 
 
 def normalize_coauthor_parts(name: str, index: dict[frozenset[str], str], first_words: Counter[str]) -> list[str] | None:
-    """Части соавторской папки в виде «Фамилия Имя [Отчество]» без скобок; None — папка не трогается.
+    """Части соавторской папки в виде «Фамилия Имя [Отчество]» без скобок; None — папка не трогается (скобки, не-имена,
+    неверное число слов).
     Раскрытие общей фамилии: первая часть из двух слов, следующая часть из одного слова — «<фамилия> <слово>»
-    («Вайнер Георгий И Аркадий» → «Вайнер Георгий», «Вайнер Аркадий»). Порядок «Имя Фамилия» (для части без папки по
-    ключу) переставляется, если второе слово чаще первым словом папок (first_words), чем первое; при равенстве — неясно."""
+    («Вайнер Георгий И Аркадий» → «Вайнер Георгий», «Вайнер Аркадий»). В таком случае порядок слов не меняется никогда:
+    ни у первой части, ни у раскрытых. Иначе «Имя Фамилия» (для части без папки по ключу) переставляется, только если
+    второе слово строго чаще стоит первым словом папок (first_words), чем первое; при равенстве (в том числе 0 и 0)
+    порядок остаётся как есть."""
     raw = folder_coauthor_parts(name)
     if not raw:
         return None
     surname = raw[0].split()[0] if len(raw[0].split()) >= 2 else ""
+    expanded = bool(surname) and any(len(part.split()) == 1 for part in raw[1:])
     parts = [raw[0]] + [f"{surname} {part}" if surname and len(part.split()) == 1 else part for part in raw[1:]]
     result: list[str] = []
-    for part in parts:
+    for position, part in enumerate(parts):
         words = part.split()
         if "(" in part or ")" in part or not 2 <= len(words) <= 3 or not person_name(part):
             return None
         key = author_key(part)
         if key is None:
             return None
-        if len(words) == 2 and key not in index:
+        fixed_order = expanded and (position == 0 or len(raw[position].split()) == 1)
+        if len(words) == 2 and key not in index and not fixed_order:
             first, second = first_words[author_norm(words[0])], first_words[author_norm(words[1])]
-            if first == second:
-                return None
             if second > first:
                 part = f"{words[1]} {words[0]}"
         result.append(part)
@@ -8815,8 +8818,8 @@ def distribute_coauthor_folders(run: NightRun, root: Path, pending: list[tuple[s
                                 folders: set[str] | None = None, skip: set[str] | None = None) -> None:
     """Соавторские папки верхнего уровня без пары: «Громыко Ольга, Уланов Андрей». Части приводятся к виду «Фамилия Имя»
     (normalize_coauthor_parts): недостающие папки авторов создаются, общая фамилия раскрывается, порядок слов — по
-    частотам первых слов папок (без самих соавторских папок). Неясно или части не похожи на имена — coauthor_skipped,
-    папка не трогается. folders — только эти папки; skip — уже обработанные в этом прогоне. Dry-run ничего не меняет."""
+    частотам первых слов папок (без самих соавторских папок). Скобки, части не похожи на имена или неверное число слов —
+    coauthor_skipped, папка не трогается. folders — только эти папки; skip — уже обработанные в этом прогоне. Dry-run ничего не меняет."""
     with os.scandir(root) as entries:
         names = sorted(entry.name for entry in entries
                        if entry.is_dir(follow_symlinks=False) and not entry.name.startswith(("_", ".")))

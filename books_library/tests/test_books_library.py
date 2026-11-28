@@ -2911,20 +2911,21 @@ def test_author_variants_coauthor_folder_without_pair_is_distributed(authors_cfg
     assert not os.path.samefile(first, second)
 
 
-def test_author_variants_coauthor_folder_unclear_order_is_kept(authors_cfg: dict[str, Any]) -> None:
-    # Нет папок ни одного из авторов: порядок «Имя Фамилия» по частотам не определить (0 и 0) — папка не трогается.
+def test_author_variants_coauthor_equal_frequency_keeps_order_and_is_distributed(authors_cfg: dict[str, Any]) -> None:
+    # Нет папок ни одного из авторов: частоты 0 и 0 — порядок «Фамилия Имя» как есть, папка разбирается.
     root = Path(authors_cfg["books_dir"])
-    write_txt(root / "Илья Ильф и Евгений Петров" / "Книга.txt", TXT_TEXT)
+    write_txt(root / "Громыко Ольга, Уланов Андрей" / "Книга.txt", TXT_TEXT)
 
     bl.author_variants(authors_cfg, out=lambda _line: None)
 
-    assert (root / "Илья Ильф и Евгений Петров" / "Книга.txt").read_bytes() == TXT_TEXT.encode("utf-8")
-    assert sorted(p.name for p in root.iterdir()) == ["Илья Ильф и Евгений Петров"]
+    assert not (root / "Громыко Ольга, Уланов Андрей").exists()
+    first, second = root / "Громыко Ольга" / "Книга.txt", root / "Уланов Андрей" / "Книга.txt"
+    assert first.read_bytes() == second.read_bytes() == TXT_TEXT.encode("utf-8")
+    assert not os.path.samefile(first, second)
 
 
 def test_author_variants_coauthor_surname_is_expanded_and_folder_created(authors_cfg: dict[str, Any]) -> None:
     root = Path(authors_cfg["books_dir"])
-    (root / "Вайнер Лев").mkdir()  # частоты: «Вайнер» — первое слово папки, «Георгий» — нет
     write_txt(root / "Вайнер Георгий И Аркадий" / "Книга.txt", TXT_TEXT)
     bl.scan(authors_cfg)
 
