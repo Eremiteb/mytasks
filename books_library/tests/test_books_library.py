@@ -2911,7 +2911,8 @@ def test_author_variants_coauthor_folder_without_pair_is_distributed(authors_cfg
     assert not os.path.samefile(first, second)
 
 
-def test_author_variants_coauthor_folder_without_author_folders_is_kept(authors_cfg: dict[str, Any]) -> None:
+def test_author_variants_coauthor_folder_unclear_order_is_kept(authors_cfg: dict[str, Any]) -> None:
+    # Нет папок ни одного из авторов: порядок «Имя Фамилия» по частотам не определить (0 и 0) — папка не трогается.
     root = Path(authors_cfg["books_dir"])
     write_txt(root / "Илья Ильф и Евгений Петров" / "Книга.txt", TXT_TEXT)
 
@@ -2919,6 +2920,76 @@ def test_author_variants_coauthor_folder_without_author_folders_is_kept(authors_
 
     assert (root / "Илья Ильф и Евгений Петров" / "Книга.txt").read_bytes() == TXT_TEXT.encode("utf-8")
     assert sorted(p.name for p in root.iterdir()) == ["Илья Ильф и Евгений Петров"]
+
+
+def test_author_variants_coauthor_surname_is_expanded_and_folder_created(authors_cfg: dict[str, Any]) -> None:
+    root = Path(authors_cfg["books_dir"])
+    (root / "Вайнер Лев").mkdir()  # частоты: «Вайнер» — первое слово папки, «Георгий» — нет
+    write_txt(root / "Вайнер Георгий И Аркадий" / "Книга.txt", TXT_TEXT)
+    bl.scan(authors_cfg)
+
+    bl.author_variants(authors_cfg, out=lambda _line: None)
+
+    assert not (root / "Вайнер Георгий И Аркадий").exists()
+    first, second = root / "Вайнер Георгий" / "Книга.txt", root / "Вайнер Аркадий" / "Книга.txt"
+    assert first.read_bytes() == second.read_bytes() == TXT_TEXT.encode("utf-8")
+    assert not os.path.samefile(first, second)
+    assert db_rows(authors_cfg, "SELECT path FROM books") == [("Вайнер Георгий/Книга.txt",)]
+
+
+def test_author_variants_coauthor_name_order_is_swapped_by_frequency(authors_cfg: dict[str, Any]) -> None:
+    root = Path(authors_cfg["books_dir"])
+    (root / "Ильф Александр").mkdir()  # «Ильф» — первое слово папки чаще, чем «Илья»
+    (root / "Петров Иван").mkdir()  # «Петров» — чаще, чем «Евгений»
+    write_txt(root / "Илья Ильф и Евгений Петров" / "Книга.txt", TXT_TEXT)
+
+    bl.author_variants(authors_cfg, out=lambda _line: None)
+
+    assert not (root / "Илья Ильф и Евгений Петров").exists()
+    first, second = root / "Ильф Илья" / "Книга.txt", root / "Петров Евгений" / "Книга.txt"
+    assert first.read_bytes() == second.read_bytes() == TXT_TEXT.encode("utf-8")
+    assert not os.path.samefile(first, second)
+
+
+def test_author_variants_pseudonym_folder_is_merged_into_pen_name(authors_cfg: dict[str, Any]) -> None:
+    root = Path(authors_cfg["books_dir"])
+    write_txt(root / "Аренев Владимир" / "Другая.txt", folder_text(50, "иное"))
+    write_txt(root / "Аренев Владимир (Пузий Владимир)" / "Книга.txt", TXT_TEXT)
+    bl.scan(authors_cfg)
+
+    bl.author_variants(authors_cfg, out=lambda _line: None)
+
+    assert sorted(p.name for p in root.iterdir()) == ["Аренев Владимир"]
+    assert (root / "Аренев Владимир" / "Книга.txt").read_bytes() == TXT_TEXT.encode("utf-8")
+    assert db_rows(authors_cfg, "SELECT path FROM books") == [("Аренев Владимир/Книга.txt",)]
+
+
+def test_author_variants_pseudonym_folder_is_renamed_without_pen_folder(authors_cfg: dict[str, Any]) -> None:
+    root = Path(authors_cfg["books_dir"])
+    write_txt(root / "Аренев Владимир (Пузий Владимир)" / "Книга.txt", TXT_TEXT)
+    bl.scan(authors_cfg)
+
+    bl.author_variants(authors_cfg, out=lambda _line: None)
+
+    assert sorted(p.name for p in root.iterdir()) == ["Аренев Владимир"]
+    assert (root / "Аренев Владимир" / "Книга.txt").read_bytes() == TXT_TEXT.encode("utf-8")
+    assert db_rows(authors_cfg, "SELECT path FROM books") == [("Аренев Владимир/Книга.txt",)]
+
+
+def test_author_variants_pseudonym_and_coauthor_dry_run_changes_nothing(authors_cfg: dict[str, Any]) -> None:
+    root = Path(authors_cfg["books_dir"])
+    write_txt(root / "Аренев Владимир (Пузий Владимир)" / "Книга.txt", TXT_TEXT)
+    write_txt(root / "Вайнер Георгий И Аркадий" / "Книга.txt", TXT_TEXT)
+    (root / "Вайнер Лев").mkdir()
+    lines: list[str] = []
+
+    bl.author_variants(authors_cfg, dry_run=True, out=lines.append)
+
+    assert (root / "Аренев Владимир (Пузий Владимир)" / "Книга.txt").is_file()
+    assert (root / "Вайнер Георгий И Аркадий" / "Книга.txt").is_file()
+    assert sorted(p.name for p in root.iterdir()) == ["Аренев Владимир (Пузий Владимир)", "Вайнер Георгий И Аркадий",
+                                                      "Вайнер Лев"]
+    assert not Path(authors_cfg["db_path"]).exists()
 
 
 def test_author_variants_coauthor_dry_run_changes_nothing(authors_cfg: dict[str, Any]) -> None:

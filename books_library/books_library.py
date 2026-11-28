@@ -8716,12 +8716,13 @@ def copy_coauthors(run: NightRun, root: Path, dest: Path, authors: list[str], fo
         journal_row(run, {**base, "status": "copy", "error": ""})
 
 
-def distribute_coauthor(run: NightRun, root: Path, name: str, taken: set[Path], pending: list[tuple[str, str]]) -> bool:
+def distribute_coauthor(run: NightRun, root: Path, name: str, taken: set[Path], pending: list[tuple[str, str]],
+                        parts: list[str] | None = None) -> bool:
     """Соавторская папка «А, Б»: её файлы — в папку первого автора (существующую по ключу или новую с именем части),
     остальным — настоящие копии (copy_coauthors). Пустую папку удаляет; подпапки или сбой — папка остаётся. Переносы
-    пишутся в pending для relink. True — папка разобрана и удалена."""
+    пишутся в pending для relink. parts — готовые части (None — coauthor_parts(name)). True — папка разобрана и удалена."""
     folder = root / name
-    parts = coauthor_parts(name)
+    parts = coauthor_parts(name) if parts is None else parts
     index = author_index(root)
 
     def folder_for(author: str) -> str:
@@ -8772,35 +8773,113 @@ def distribute_coauthor(run: NightRun, root: Path, name: str, taken: set[Path], 
     return True
 
 
-def coauthor_part_has_folder(part: str, index: dict[frozenset[str], str], name: str) -> bool:
-    """Часть соавтора — «Фамилия Имя [Отчество]» без скобок, и у этого автора уже есть своя папка (не сама соавторская)."""
-    if "(" in part or ")" in part or not 2 <= len(part.split()) <= 3 or not person_name(part):
-        return False
-    key = author_key(part)
-    return key is not None and index.get(key, name) != name
+COAUTHOR_FOLDER_SPLIT = re.compile(r",\s*|(?i:\s+и\s+)|\s*&\s*")  # как COAUTHOR_SEPARATOR, но «И» с заглавной тоже
+PSEUDONYM_FOLDER = re.compile(r"^(?P<pen>[^()]+?)\s*\((?P<real>[^()]+)\)$")  # «Аренев Владимир (Пузий Владимир)»
+
+
+def folder_coauthor_parts(name: str) -> list[str]:
+    """Сырые части соавторской папки («Вайнер Георгий И Аркадий» → 3 части по пробелам-разделителям); меньше двух — не соавторы."""
+    parts = [part.strip() for part in COAUTHOR_FOLDER_SPLIT.split(name) if part.strip()]
+    return parts if len(parts) >= 2 else []
+
+
+def normalize_coauthor_parts(name: str, index: dict[frozenset[str], str], first_words: Counter[str]) -> list[str] | None:
+    """Части соавторской папки в виде «Фамилия Имя [Отчество]» без скобок; None — папка не трогается.
+    Раскрытие общей фамилии: первая часть из двух слов, следующая часть из одного слова — «<фамилия> <слово>»
+    («Вайнер Георгий И Аркадий» → «Вайнер Георгий», «Вайнер Аркадий»). Порядок «Имя Фамилия» (для части без папки по
+    ключу) переставляется, если второе слово чаще первым словом папок (first_words), чем первое; при равенстве — неясно."""
+    raw = folder_coauthor_parts(name)
+    if not raw:
+        return None
+    surname = raw[0].split()[0] if len(raw[0].split()) >= 2 else ""
+    parts = [raw[0]] + [f"{surname} {part}" if surname and len(part.split()) == 1 else part for part in raw[1:]]
+    result: list[str] = []
+    for part in parts:
+        words = part.split()
+        if "(" in part or ")" in part or not 2 <= len(words) <= 3 or not person_name(part):
+            return None
+        key = author_key(part)
+        if key is None:
+            return None
+        if len(words) == 2 and key not in index:
+            first, second = first_words[author_norm(words[0])], first_words[author_norm(words[1])]
+            if first == second:
+                return None
+            if second > first:
+                part = f"{words[1]} {words[0]}"
+        result.append(part)
+    return result
 
 
 def distribute_coauthor_folders(run: NightRun, root: Path, pending: list[tuple[str, str]], taken: set[Path],
                                 folders: set[str] | None = None, skip: set[str] | None = None) -> None:
-    """Соавторские папки верхнего уровня без пары: «Громыко Ольга, Уланов Андрей». Папка берётся, только если каждый
-    соавтор уже имеет свою папку автора (coauthor_part_has_folder); иначе учитывается coauthor_skipped и папка не
-    трогается. folders — только эти папки; skip — уже обработанные в этом прогоне. Dry-run ничего не меняет."""
+    """Соавторские папки верхнего уровня без пары: «Громыко Ольга, Уланов Андрей». Части приводятся к виду «Фамилия Имя»
+    (normalize_coauthor_parts): недостающие папки авторов создаются, общая фамилия раскрывается, порядок слов — по
+    частотам первых слов папок (без самих соавторских папок). Неясно или части не похожи на имена — coauthor_skipped,
+    папка не трогается. folders — только эти папки; skip — уже обработанные в этом прогоне. Dry-run ничего не меняет."""
     with os.scandir(root) as entries:
         names = sorted(entry.name for entry in entries
                        if entry.is_dir(follow_symlinks=False) and not entry.name.startswith(("_", ".")))
     index = author_index(root)
+    first_words: Counter[str] = Counter(author_norm(name.split()[0]) for name in names
+                                        if name.split() and len(folder_coauthor_parts(name)) < 2)
     for name in names:
         if (folders is not None and name not in folders) or (skip and name in skip) or not (root / name).is_dir():
             continue
-        parts = coauthor_parts(name)
-        if not parts or not all(coauthor_part_has_folder(part, index, name) for part in parts):
+        parts = normalize_coauthor_parts(name, index, first_words)
+        if parts is None:
             run.count("coauthor_skipped")
             continue
         if run.dry_run:
             run.count("coauthor")
             journal_row(run, {"action": "coauthor", "folder": name, "parts": parts, "status": "dry", "error": ""})
             continue
-        distribute_coauthor(run, root, name, taken, pending)
+        distribute_coauthor(run, root, name, taken, pending, parts=parts)
+
+
+def merge_pseudonym_folders(run: NightRun, db_path: str, root: Path, pending: list[tuple[str, str]], taken: set[Path],
+                            folders: set[str] | None = None) -> None:
+    """Этап «псевдоним»: папка «Псевдоним (Настоящее имя)», где оба — «Фамилия Имя [Отчество]» с ключом автора, уходит в
+    папку псевдонима: существующую по ключу или с именем псевдонима. Папка есть — склейка (merge_folder); нет —
+    переименование с переносом связей relink. Настоящее имя пишется только в журнал. Dry-run — только счётчик и журнал.
+    folders — только эти папки."""
+    with os.scandir(root) as entries:
+        names = sorted(entry.name for entry in entries
+                       if entry.is_dir(follow_symlinks=False) and not entry.name.startswith(("_", ".")))
+    index = author_index(root)
+    for name in names:
+        match = PSEUDONYM_FOLDER.match(name)
+        if match is None or (folders is not None and name not in folders) or not (root / name).is_dir():
+            continue
+        pen, real = match.group("pen").strip(), match.group("real").strip()
+        pen_key = author_key(pen)
+        if pen_key is None or not all(2 <= len(person.split()) <= 3 and person_name(person)
+                                      and author_key(person) is not None for person in (pen, real)):
+            continue
+        target = index.get(pen_key) or " ".join(pen.split())
+        if target == name:
+            continue
+        rows = books_under(db_path, name)
+        if run.dry_run:
+            run.count("pseudonym")
+            journal_row(run, {"action": "pseudonym", "folder": name, "target": target, "real": real,
+                              "status": "dry", "error": ""})
+            continue
+        if (root / target).is_dir():
+            known = {row["path"] for row in rows}
+            merge_folder(run, db_path, root, name, target, [target], known, taken, pending)
+        else:
+            try:
+                os.rename(root / name, root / target)
+            except OSError as error:
+                run.count("errors")
+                journal_row(run, {"action": "error", "short": name, "full": target, "error": str(error)})
+                continue
+            pending.extend((row["path"], target + row["path"][len(name):]) for row in rows)
+            flush_relinks(db_path, pending)
+        run.count("pseudonym")
+        journal_row(run, {"action": "pseudonym", "folder": name, "target": target, "real": real,
+                          "status": "done", "error": ""})
 
 
 def remove_empty_folder(run: NightRun, folder: Path) -> bool:
@@ -8876,6 +8955,7 @@ def author_variants(cfg: dict[str, Any], dry_run: bool = False, out: Callable[[s
         gone.add(source)
         if not dry_run and not (root / source).exists():
             set_variant(db_path, a, b, "merged", target)
+    merge_pseudonym_folders(run, db_path, root, pending, taken, folders)
     distribute_coauthor_folders(run, root, pending, taken, folders, skip=gone)
     flush_relinks(db_path, pending, force=True)
     s = run.stats
