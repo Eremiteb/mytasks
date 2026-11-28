@@ -2556,6 +2556,50 @@ def test_merge_ambiguous_initials_change_nothing(tmp_path: Path, monkeypatch: py
     assert (root / "Борисов Алексей Петрович" / "c.txt").is_file()
 
 
+def test_merge_initials_folder_takes_full_name_from_meta(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = merge_cfg(tmp_path, monkeypatch, {
+        "Грекова Т. И/a.fb2": make_fb2_author("A", "Грекова Татьяна Ивановна"),
+    })
+    root = Path(cfg["books_dir"])
+
+    stats = bl.merge_authors(cfg)
+
+    assert stats["initials_meta"] == 1
+    assert not (root / "Грекова Т. И").exists()
+    assert (root / "Грекова Татьяна Ивановна" / "a.fb2").is_file()
+    bl.scan(cfg)  # таблица books обновляется сканированием
+    paths = [row["path"] for row in bl.books_under(cfg["db_path"], "Грекова Татьяна Ивановна")]
+    assert paths == ["Грекова Татьяна Ивановна/a.fb2"]
+
+
+def test_merge_initials_meta_two_full_names_change_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = merge_cfg(tmp_path, monkeypatch, {
+        "Грекова Т. И/a.fb2": make_fb2_author("A", "Грекова Татьяна Ивановна"),
+        "Грекова Т. И/b.fb2": make_fb2_author("B", "Грекова Тамара Игоревна"),
+    })
+    root = Path(cfg["books_dir"])
+
+    stats = bl.merge_authors(cfg)
+
+    assert stats.get("initials_meta", 0) == 0
+    assert stats["initials_ambiguous"] == 1
+    assert (root / "Грекова Т. И" / "a.fb2").is_file()
+    assert (root / "Грекова Т. И" / "b.fb2").is_file()
+
+
+def test_merge_initials_meta_dry_run_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = merge_cfg(tmp_path, monkeypatch, {
+        "Грекова Т. И/a.fb2": make_fb2_author("A", "Грекова Татьяна Ивановна"),
+    })
+    root = Path(cfg["books_dir"])
+
+    stats = bl.merge_authors(cfg, dry_run=True, out=lambda _line: None)
+
+    assert stats["initials_meta"] == 1
+    assert (root / "Грекова Т. И" / "a.fb2").is_file()
+    assert not (root / "Грекова Татьяна Ивановна").exists()
+
+
 SURNAMES_WITH_IVAN = ["Аксенов", "Белкин", "Волков", "Гаврилов", "Громов", "Данилов", "Егоров", "Жуков", "Зайцев", "Ильин"]
 
 
