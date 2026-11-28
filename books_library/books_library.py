@@ -8305,6 +8305,61 @@ def merge_spelling(run: NightRun, db_path: str, root: Path, pending: list[tuple[
             exists = True
 
 
+def meta_full_names(short: str, rows: list[sqlite3.Row]) -> list[str]:
+    """Полные имена «Фамилия Имя [Отчество]» из метаданных книг папки «Фамилия И. О»: фамилия — первое слово,
+    каждое следующее — полное слово (длиннее 2 букв, без точки) с буквы соответствующего инициала. Уникальные по author_norm."""
+    tokens = [token for token in re.split(r"[\s.]+", short) if token]
+    surname = author_norm(tokens[0])
+    initials = [author_norm(token) for token in tokens[1:]]
+    found: dict[str, str] = {}
+    for row in rows:
+        for author in str(row["authors"] or "").split("; "):
+            words = author.split()
+            if len(words) != len(initials) + 1 or author_norm(words[0]) != surname:
+                continue
+            if all(len(word) > 2 and "." not in word and author_norm(word).startswith(initial)
+                   for word, initial in zip(words[1:], initials, strict=True)):
+                found.setdefault(author_norm(" ".join(words)), " ".join(words))
+    return sorted(found.values())
+
+
+def merge_initials_meta(run: NightRun, db_path: str, root: Path, short: str, pending: list[tuple[str, str]],
+                        taken: set[Path]) -> None:
+    """Папка с инициалами без полной пары: если в метаданных её книг одно полное имя с теми же буквами (meta_full_names),
+    папка переименовывается в него (или склеивается, если такая уже есть). Вариантов несколько — не трогается."""
+    rows = books_under(db_path, short)
+    names = meta_full_names(short, rows)
+    if len(names) > 1:
+        run.count("initials_ambiguous")
+        return
+    if not names:
+        return
+    full = folder_name(names[0])
+    if not full or full == short:
+        return
+    if (root / full).is_dir():
+        known = {row["path"] for row in rows}
+        merge_folder(run, db_path, root, short, full, [full], known, taken, pending)
+        run.count("initials_meta")
+        return
+    if run.dry_run:
+        run.count("initials_meta")
+        journal_row(run, {"action": "initials_meta", "short": short, "full": full, "candidates": [full],
+                          "moved": 0, "status": "dry", "error": ""})
+        return
+    try:
+        os.rename(root / short, root / full)
+    except OSError as error:
+        run.count("errors")
+        journal_row(run, {"action": "error", "short": short, "full": full, "error": str(error)})
+        return
+    run.count("initials_meta")
+    pending.extend((row["path"], full + row["path"][len(short):]) for row in rows)
+    flush_relinks(db_path, pending)
+    journal_row(run, {"action": "initials_meta", "short": short, "full": full, "candidates": [full],
+                      "moved": 0, "status": "done", "error": ""})
+
+
 def merge_initials(run: NightRun, db_path: str, root: Path, pending: list[tuple[str, str]], taken: set[Path],
                    folders: set[str] | None = None) -> None:
     """Этап «инициалы»: папка «Фамилия И. О» или «Фамилия И» → единственная полная папка того же автора (initials_folder).
@@ -8318,8 +8373,11 @@ def merge_initials(run: NightRun, db_path: str, root: Path, pending: list[tuple[
         target = initials_folder(short, full)
         if folders is not None and short not in folders and target not in folders:
             continue
+        if not target:
+            merge_initials_meta(run, db_path, root, short, pending, taken)
+            continue
         tokens = [token for token in re.split(r"[\s.]+", short) if token]
-        if not target or (len(tokens) - 1 < 2 and surnames[author_norm(tokens[0])] != 1):
+        if len(tokens) - 1 < 2 and surnames[author_norm(tokens[0])] != 1:
             continue
         known = {row["path"] for row in books_under(db_path, short)}
         merge_folder(run, db_path, root, short, target, [target], known, taken, pending)
