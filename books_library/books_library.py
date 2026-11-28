@@ -4525,6 +4525,9 @@ REFLOW_BODY = re.compile(r"(<body\b[^>]*>)(.*)(</body\s*>)", re.I | re.S)
 REFLOW_OPEN_TAG = re.compile(r"<[a-zA-Z][^>]*(?<!/)>")
 REFLOW_CLOSE_TAG = re.compile(r"</[a-zA-Z][^>]*>")
 REFLOW_SUFFIXES = (".txt", ".epub")
+REFLOW_INDENT_SHARE = 0.10  # доля непустых простых <p> с отступом — признак режима отступов
+REFLOW_SPACE_LEAD = re.compile(r"^(?:[ \t\r\n\u00a0]|&#160;|&nbsp;|&#xa0;)+", re.I)
+REFLOW_SPACE_TRAIL = re.compile(r"(?:[ \t\r\n\u00a0]|&#160;|&nbsp;|&#xa0;)+$", re.I)
 
 
 def reflow_join(parts: list[str]) -> str:
@@ -4638,26 +4641,88 @@ def _reflow_fits(last: str, nxt: str) -> bool:
             and last[-1] not in REFLOW_SENTENCE_END and nxt[0].islower())
 
 
+def _reflow_tidy(markup: str) -> str:
+    """Абзац без ведущих и хвостовых пробелов (в т. ч. &#160;); повторные пробелы в текстовых узлах — один. Разметка
+    сохраняется."""
+    parts = re.split(r"(<[^>]+>)", markup)  # текстовые узлы — чётные индексы
+    for index in range(0, len(parts), 2):
+        parts[index] = re.sub(r"[ \t\r\n]+", " ", parts[index])
+    for index in range(0, len(parts), 2):
+        parts[index] = REFLOW_SPACE_LEAD.sub("", parts[index])
+        if parts[index]:
+            break
+    for index in range(len(parts) - 1, -1, -2):
+        parts[index] = REFLOW_SPACE_TRAIL.sub("", parts[index])
+        if parts[index]:
+            break
+    return "".join(parts)
+
+
+def _reflow_indented(inner: str) -> bool:
+    """Абзац начинается с отступа: не меньше 3 пробелов или неразрывных пробелов (&#160;, U+00A0)."""
+    lead = re.sub(r"&#160;|&nbsp;|&#xa0;", "\u00a0", inner, flags=re.I)
+    return len(lead) - len(lead.lstrip(" \u00a0")) >= 3
+
+
+def _reflow_indent_mode(paras: list[re.Match[str]]) -> bool:
+    """Режим отступов: не меньше REFLOW_INDENT_SHARE непустых простых <p> начинаются с отступа."""
+    filled = [match for match in paras if _reflow_plain(match.group(1))]
+    indented = sum(_reflow_indented(match.group(1)) for match in filled)
+    return indented > 0 and indented >= REFLOW_INDENT_SHARE * len(filled)
+
+
+def _reflow_groups(body: str, paras: list[re.Match[str]]) -> list[list[re.Match[str]]]:
+    """Подряд идущие простые <p>: между ними в исходнике только пробелы."""
+    groups: list[list[re.Match[str]]] = []
+    for match in paras:
+        if groups and not body[groups[-1][-1].end():match.start()].strip():
+            groups[-1].append(match)
+        else:
+            groups.append([match])
+    return groups
+
+
+def _reflow_items(group: list[re.Match[str]], indent: bool) -> tuple[list[str], bool]:
+    """Абзацы группы (разметка) и признак склейки. Режим отступов: <p> с отступом, после пустого <p> или «* * *»
+    начинает абзац, остальные клеятся к предыдущему; пустые <p> — разделители и в результат не попадают. Без режима
+    отступов — склейка по _reflow_fits. Перенос через дефис — без пробела."""
+    items: list[str] = []
+    merged = False
+    brk = True  # следующий <p> начинает абзац
+    last = ""  # текст последнего <p> для _reflow_fits
+    for match in group:
+        inner = match.group(1)
+        plain = _reflow_plain(inner)
+        if not plain:
+            brk = True
+            continue
+        if REFLOW_SCENE.fullmatch(plain):
+            items.append(_reflow_tidy(inner))
+            brk = True
+            continue
+        glue = bool(items) and not brk and (not _reflow_indented(inner) if indent else _reflow_fits(last, plain))
+        if glue:
+            hyphen = re.search(r"[^\W\d_]-$", _reflow_plain(items[-1])) is not None and plain[:1].islower()
+            items[-1] += ("" if hyphen else " ") + _reflow_tidy(inner)
+            merged = True
+        else:
+            items.append(_reflow_tidy(inner))
+        last, brk = plain, False
+    return items, merged
+
+
 def _reflow_merge(body: str) -> str:
-    """Подряд идущие простые <p> одного абзаца (_reflow_fits) склеиваются в один <p>; перенос через дефис — без пробела."""
+    """Группы простых <p> → абзацы (_reflow_items). Без режима отступов группа без склейки не трогается; в режиме
+    отступов переписываются все группы, пробелы выравнивания убираются."""
     paras = _reflow_paragraphs(body)
+    indent = _reflow_indent_mode(paras)
     out: list[str] = []
-    cursor = index = 0
-    while index < len(paras):
-        head = paras[index]
-        inner, end, last = head.group(1), head.end(), _reflow_plain(head.group(1))
-        index += 1
-        while index < len(paras) and not body[end:paras[index].start()].strip():
-            nxt = _reflow_plain(paras[index].group(1))
-            if not _reflow_fits(last, nxt):
-                break
-            joiner = "" if re.search(r"[^\W\d_]-$", _reflow_plain(inner)) else " "
-            inner += joiner + paras[index].group(1).lstrip()
-            end, last = paras[index].end(), nxt
-            index += 1
-        if end != head.end():
-            out += [body[cursor:head.start()], f"<p>{inner}</p>"]
-            cursor = end
+    cursor = 0
+    for group in _reflow_groups(body, paras):
+        items, merged = _reflow_items(group, indent)
+        if merged or indent:
+            out += [body[cursor:group[0].start()], "".join(f"<p>{item}</p>" for item in items)]
+            cursor = group[-1].end()
     out.append(body[cursor:])
     return "".join(out)
 
@@ -4696,12 +4761,13 @@ def _reflow_break(inner: str) -> str:
 
 
 def _reflow_split(body: str) -> str:
-    """<br/>-строки внутри простых <p> — абзацы или пробелы (_reflow_break)."""
+    """<br/>-строки внутри простых <p> — абзацы или пробелы (_reflow_break); пробелы новых абзацев — _reflow_tidy."""
     out: list[str] = []
     cursor = 0
     for match in _reflow_paragraphs(body):
         inner = _reflow_break(match.group(1))
         if inner != match.group(1):
+            inner = "</p><p>".join(_reflow_tidy(part) for part in inner.split("</p><p>"))
             out += [body[cursor:match.start()], f"<p>{inner}</p>"]
             cursor = match.end()
     out.append(body[cursor:])
