@@ -2489,6 +2489,7 @@ def test_merge_spelling_joins_folder_with_other_spelling(tmp_path: Path, monkeyp
     assert not (root / "Грекова Т.И").exists()
     assert (root / "Грекова Т. И" / "a.txt").read_text(encoding="utf-8") == "А.\n"
     assert (root / "Грекова Т. И" / "b.txt").is_file()
+    bl.scan(cfg)  # таблица books обновляется сканированием, relink переносит отметки и полки
     paths = sorted(row["path"] for row in bl.books_under(cfg["db_path"], "Грекова Т. И"))
     assert paths == ["Грекова Т. И/a.txt", "Грекова Т. И/b.txt"]
 
@@ -2502,6 +2503,7 @@ def test_merge_spelling_renames_double_space_folder(tmp_path: Path, monkeypatch:
     assert stats["spelling"] == 1
     assert not (root / "Тимошенко  Наталья").exists()
     assert (root / "Тимошенко Наталья" / "a.txt").is_file()
+    bl.scan(cfg)  # таблица books обновляется сканированием, relink переносит отметки и полки
     paths = [row["path"] for row in bl.books_under(cfg["db_path"], "Тимошенко Наталья")]
     assert paths == ["Тимошенко Наталья/a.txt"]
 
