@@ -8900,6 +8900,8 @@ def distribute_coauthor_folders(run: NightRun, root: Path, pending: list[tuple[s
     for name in names:
         if (folders is not None and name not in folders) or (skip and name in skip) or not (root / name).is_dir():
             continue
+        if len(folder_coauthor_parts(name)) < 2:
+            continue  # не соавторская папка: не считается пропуском
         parts = normalize_coauthor_parts(name, index, first_words)
         if parts is None:
             run.count("coauthor_skipped")

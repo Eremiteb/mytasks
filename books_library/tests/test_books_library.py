@@ -2979,7 +2979,8 @@ def test_author_variants_coauthor_surname_is_expanded_and_folder_created(authors
     first, second = root / "Вайнер Георгий" / "Книга.txt", root / "Вайнер Аркадий" / "Книга.txt"
     assert first.read_bytes() == second.read_bytes() == TXT_TEXT.encode("utf-8")
     assert not os.path.samefile(first, second)
-    assert db_rows(authors_cfg, "SELECT path FROM books") == [("Вайнер Георгий/Книга.txt",)]
+    bl.scan(authors_cfg)  # таблица books обновляется сканированием
+    assert sorted(db_rows(authors_cfg, "SELECT path FROM books")) == [("Вайнер Аркадий/Книга.txt",), ("Вайнер Георгий/Книга.txt",)]
 
 
 def test_author_variants_coauthor_name_order_is_swapped_by_frequency(authors_cfg: dict[str, Any]) -> None:
@@ -3006,7 +3007,8 @@ def test_author_variants_pseudonym_folder_is_merged_into_pen_name(authors_cfg: d
 
     assert sorted(p.name for p in root.iterdir()) == ["Аренев Владимир"]
     assert (root / "Аренев Владимир" / "Книга.txt").read_bytes() == TXT_TEXT.encode("utf-8")
-    assert db_rows(authors_cfg, "SELECT path FROM books") == [("Аренев Владимир/Книга.txt",)]
+    bl.scan(authors_cfg)  # таблица books обновляется сканированием
+    assert sorted(db_rows(authors_cfg, "SELECT path FROM books")) == [("Аренев Владимир/Другая.txt",), ("Аренев Владимир/Книга.txt",)]
 
 
 def test_author_variants_pseudonym_folder_is_renamed_without_pen_folder(authors_cfg: dict[str, Any]) -> None:
@@ -3018,6 +3020,7 @@ def test_author_variants_pseudonym_folder_is_renamed_without_pen_folder(authors_
 
     assert sorted(p.name for p in root.iterdir()) == ["Аренев Владимир"]
     assert (root / "Аренев Владимир" / "Книга.txt").read_bytes() == TXT_TEXT.encode("utf-8")
+    bl.scan(authors_cfg)  # таблица books обновляется сканированием
     assert db_rows(authors_cfg, "SELECT path FROM books") == [("Аренев Владимир/Книга.txt",)]
 
 
