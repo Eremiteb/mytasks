@@ -2987,6 +2987,8 @@ def test_author_variants_coauthor_name_order_is_swapped_by_frequency(authors_cfg
     root = Path(authors_cfg["books_dir"])
     (root / "Ильф Александр").mkdir()  # «Ильф» — первое слово папки чаще, чем «Илья»
     (root / "Петров Иван").mkdir()  # «Петров» — чаще, чем «Евгений»
+    (root / "Смирнов Илья").mkdir()  # «Илья» чаще стоит последним словом папок — имя
+    (root / "Иванов Евгений").mkdir()  # «Евгений» — тоже имя
     write_txt(root / "Илья Ильф и Евгений Петров" / "Книга.txt", TXT_TEXT)
 
     bl.author_variants(authors_cfg, out=lambda _line: None)
@@ -5187,3 +5189,75 @@ def test_apply_rules_touch_only_changed_folders(tmp_path: Path, monkeypatch: pyt
     assert bl.purge_rule_reports(time.time() + (bl.RULES_KEEP_DAYS + 1) * 86400) == len(manifest["deletable"])
     assert other.is_file() and Path(stats["report"]).is_file()  # чужие журналы и сводка остаются
     assert json.loads(Path(stats["report"]).read_text(encoding="utf-8"))["purged"]
+
+
+@pytest.mark.parametrize(("first", "last", "part", "expected"), [
+    ({"ильф": 1}, {"илья": 1}, "Илья Ильф", "Ильф Илья"),  # b чаще первое слово, a чаще последнее: переставить
+    ({"гетманчук": 3}, {"людмила": 2}, "Гетманчук Людмила", "Гетманчук Людмила"),  # b не фамилия: как есть
+    ({"брайдер": 2}, {"юрий": 2}, "Брайдер Юрий", "Брайдер Юрий"),  # a не имя: как есть
+    ({"ильф": 1}, {}, "Илья Ильф", "Илья Ильф"),  # нет условия по a
+    ({}, {}, "Илья Ильф", "Илья Ильф"),  # частоты 0 и 0: как есть
+    ({"ильф": 5}, {"илья": 5}, "Иван Петрович Ильф", "Иван Петрович Ильф"),  # три слова не переставляются
+])
+def test_name_order_swaps_only_when_both_counts_agree(first: dict[str, int], last: dict[str, int], part: str,
+                                                      expected: str) -> None:
+    assert bl.name_order(part, bl.Counter(first), bl.Counter(last)) == expected
+
+
+@pytest.mark.parametrize("name", [
+    "LTD K&L Co", "Гордон Милдред И Гордон", "Дьяченко М и С", "Page&Robert, Иванов Иван",
+    "А.И. Чепульченко, Иванов Иван", "Г Бэрд, Иванов Иван", "Рич В., Иванов Иван", "Громыко Ольга, Май Ш",
+])
+def test_normalize_coauthor_parts_skips_garbage_folders(name: str) -> None:
+    assert bl.normalize_coauthor_parts(name, {}, bl.Counter(), bl.Counter()) is None
+
+
+def test_normalize_coauthor_parts_initial_is_allowed_when_author_folder_exists() -> None:
+    index = {bl.author_key("Май Ш"): "Май Ш"}
+
+    assert bl.normalize_coauthor_parts("Май Ш, Иванов Иван", index, bl.Counter(), bl.Counter()) == ["Май Ш", "Иванов Иван"]
+
+
+def test_normalize_coauthor_parts_orders_names_by_first_and_last_counts() -> None:
+    first = bl.Counter({"ильф": 1, "петров": 1})
+    last = bl.Counter({"илья": 1, "евгений": 1})
+
+    assert bl.normalize_coauthor_parts("Илья Ильф и Евгений Петров", {}, first, last) == ["Ильф Илья", "Петров Евгений"]
+    assert bl.normalize_coauthor_parts("Громыко Ольга, Уланов Андрей", {}, bl.Counter(), bl.Counter()) == [
+        "Громыко Ольга", "Уланов Андрей"]
+
+
+@pytest.mark.parametrize("name", ["LTD K&L Co", "Гордон Милдред И Гордон", "Дьяченко М и С"])
+def test_coauthor_garbage_folder_is_left_alone(authors_cfg: dict[str, Any], name: str) -> None:
+    root = Path(authors_cfg["books_dir"])
+    write_txt(root / name / "Книга.txt", TXT_TEXT)
+
+    bl.author_variants(authors_cfg, out=lambda _line: None)
+
+    assert (root / name / "Книга.txt").read_bytes() == TXT_TEXT.encode("utf-8")
+    assert sorted(p.name for p in root.iterdir()) == [name]
+
+
+@pytest.mark.parametrize("name", [
+    "GAMES", "SENDMAIL", "GAZETA_SUPER", "ВКП(б) Комиссия ЦК", "E-xecutive Сообщество менеджеров", "Домик драматург",
+    "братья",
+])
+def test_not_authors_moves_explicit_non_authors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    cfg = merge_cfg(tmp_path, monkeypatch, {f"{name}/a.txt": "А.\n"})
+    root = Path(cfg["books_dir"])
+
+    stats = bl.move_not_authors(cfg, out=lambda _line: None)
+
+    assert stats["moved"] == 1
+    assert (root / "_1tmp" / name / "a.txt").is_file()
+
+
+@pytest.mark.parametrize("name", ["Морвуд питер", "Jr", "О.Л. д' Ор", "Самищенко С.С"])
+def test_not_authors_keeps_other_folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    cfg = merge_cfg(tmp_path, monkeypatch, {f"{name}/a.txt": "А.\n"})
+    root = Path(cfg["books_dir"])
+
+    stats = bl.move_not_authors(cfg, out=lambda _line: None)
+
+    assert stats.get("moved", 0) == 0
+    assert (root / name / "a.txt").is_file()

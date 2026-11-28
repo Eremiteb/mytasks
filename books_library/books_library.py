@@ -7411,6 +7411,8 @@ AUTHOR_STOP = frozenset({"unknown", "неизвестен", "неизвестн�
 AUTHOR_COLLECTIVE = frozenset({"коллектив", "составитель", "составители", "авторов", "сборник", "антология", "редактор",
                                "сборники", "эпос", "сказания", "фольклор", "литература", "литературы", "тексты",
                                "саги", "газета", "журнал", "издательство", "издательства"})
+# слова-признаки не-автора в многословном имени: коллективы, организации, «ЦК»
+NOT_AUTHOR_WORDS = frozenset({"сообщество", "комиссия", "цк", "драматург", "редакция", "коллектив", "издательство"})
 # частицы фамилий, могут быть со строчной буквы: «де Сервантес», «фон Миллер», «van Gogh»
 AUTHOR_PARTICLES = frozenset({"де", "фон", "ван", "да", "ди", "дю", "дель", "ла", "ле", "на", "эль", "аль", "ибн", "бен",
                               "аб", "ап", "ал", "ад", "оглы",
@@ -8854,16 +8856,49 @@ def folder_coauthor_parts(name: str) -> list[str]:
     return parts if len(parts) >= 2 else []
 
 
-def normalize_coauthor_parts(name: str, index: dict[frozenset[str], str], first_words: Counter[str]) -> list[str] | None:
-    """Части соавторской папки в виде «Фамилия Имя [Отчество]» без скобок; None — папка не трогается (скобки, не-имена,
-    неверное число слов).
+def _shouted(word: str) -> bool:
+    """Слово целиком заглавными, не короче двух букв: «LTD», «ЦК», «ВКП(б)» (скобки не учитываются). С точкой не считается:
+    «О.Л.» — инициалы."""
+    if "." in word:
+        return False
+    letters = [ch for ch in re.sub(r"\([^()]*\)", "", word) if ch.isalpha()]
+    return len(letters) >= 2 and all(ch.isupper() for ch in letters)
+
+
+def _initial(word: str) -> bool:
+    """Инициал или слово с точкой: «Г», «Г.». Первое слово части не может быть таким («Г Бэрд», «А.И. Чепульченко»)."""
+    return "." in word or sum(ch.isalpha() for ch in word) == 1
+
+
+def _short_initial(word: str) -> bool:
+    """Инициал после первого слова: одна-две буквы или точка («Дьяченко М», «Май Ш», «Лукины Л.»)."""
+    return "." in word or sum(ch.isalpha() for ch in word) <= 2
+
+
+def name_order(part: str, first: Counter[str], last: Counter[str]) -> str:
+    """Порядок части «Имя Фамилия» из двух слов [a, b] → [b, a] только если b чаще стоит первым словом папок, чем последним
+    (фамилия), и a чаще последним, чем первым (имя). Иначе — как есть. first и last — Counter по author_norm по всем
+    папкам верхнего уровня, кроме соавторских."""
+    words = part.split()
+    if len(words) != 2:
+        return part
+    a, b = author_norm(words[0]), author_norm(words[1])
+    if first[b] > last[b] and last[a] > first[a]:
+        return f"{words[1]} {words[0]}"
+    return part
+
+
+def normalize_coauthor_parts(name: str, index: dict[frozenset[str], str], first: Counter[str],
+                             last: Counter[str]) -> list[str] | None:
+    """Части соавторской папки в виде «Фамилия Имя [Отчество]» без скобок; None — папка не трогается.
+    Мусор: слово целиком заглавными или «&» внутри слова в имени папки; часть с инициалом первым словом или оканчивающаяся
+    точкой; имя, совпавшее с фамилией; для части без папки по ключу (index) — инициал после первого слова (в новые папки
+    только полные имена). Скобки, не-имена и неверное число слов — тоже None.
     Раскрытие общей фамилии: первая часть из двух слов, следующая часть из одного слова — «<фамилия> <слово>»
-    («Вайнер Георгий И Аркадий» → «Вайнер Георгий», «Вайнер Аркадий»). В таком случае порядок слов не меняется никогда:
-    ни у первой части, ни у раскрытых. Иначе «Имя Фамилия» (для части без папки по ключу) переставляется, только если
-    второе слово строго чаще стоит первым словом папок (first_words), чем первое; при равенстве (в том числе 0 и 0)
-    порядок остаётся как есть."""
+    («Вайнер Георгий И Аркадий» → «Вайнер Георгий», «Вайнер Аркадий»). В таком случае порядок слов не меняется: ни у
+    первой части, ни у раскрытых. Иначе часть из двух слов без папки по ключу проходит name_order."""
     raw = folder_coauthor_parts(name)
-    if not raw:
+    if not raw or re.search(r"\S&\S", name) or any(_shouted(word) for word in name.split()):
         return None
     surname = raw[0].split()[0] if len(raw[0].split()) >= 2 else ""
     expanded = bool(surname) and any(len(part.split()) == 1 for part in raw[1:])
@@ -8873,14 +8908,18 @@ def normalize_coauthor_parts(name: str, index: dict[frozenset[str], str], first_
         words = part.split()
         if "(" in part or ")" in part or not 2 <= len(words) <= 3 or not person_name(part):
             return None
+        if part.endswith(".") or _initial(words[0]):
+            return None
+        if len(words) == 2 and author_norm(words[0]) == author_norm(words[1]):
+            return None
         key = author_key(part)
         if key is None:
             return None
+        if key not in index and any(_short_initial(word) for word in words[1:]):
+            return None
         fixed_order = expanded and (position == 0 or len(raw[position].split()) == 1)
         if len(words) == 2 and key not in index and not fixed_order:
-            first, second = first_words[author_norm(words[0])], first_words[author_norm(words[1])]
-            if second > first:
-                part = f"{words[1]} {words[0]}"
+            part = name_order(part, first, last)
         result.append(part)
     return result
 
@@ -8889,20 +8928,21 @@ def distribute_coauthor_folders(run: NightRun, root: Path, pending: list[tuple[s
                                 folders: set[str] | None = None, skip: set[str] | None = None) -> None:
     """Соавторские папки верхнего уровня без пары: «Громыко Ольга, Уланов Андрей». Части приводятся к виду «Фамилия Имя»
     (normalize_coauthor_parts): недостающие папки авторов создаются, общая фамилия раскрывается, порядок слов — по
-    частотам первых слов папок (без самих соавторских папок). Скобки, части не похожи на имена или неверное число слов —
-    coauthor_skipped, папка не трогается. folders — только эти папки; skip — уже обработанные в этом прогоне. Dry-run ничего не меняет."""
+    частотам слов первыми и последними в папках (name_order; без соавторских папок). Мусор, скобки, не-имена,
+    неверное число слов, новые папки с инициалами — coauthor_skipped, папка не трогается. folders — только эти папки; skip — уже обработанные в этом прогоне. Dry-run ничего не меняет."""
     with os.scandir(root) as entries:
         names = sorted(entry.name for entry in entries
                        if entry.is_dir(follow_symlinks=False) and not entry.name.startswith(("_", ".")))
     index = author_index(root)
-    first_words: Counter[str] = Counter(author_norm(name.split()[0]) for name in names
-                                        if name.split() and len(folder_coauthor_parts(name)) < 2)
+    single = [name.split() for name in names if name.split() and len(folder_coauthor_parts(name)) < 2]
+    first: Counter[str] = Counter(author_norm(words[0]) for words in single)  # слово первым в папке
+    last: Counter[str] = Counter(author_norm(words[-1]) for words in single)  # слово последним в папке
     for name in names:
         if (folders is not None and name not in folders) or (skip and name in skip) or not (root / name).is_dir():
             continue
         if len(folder_coauthor_parts(name)) < 2:
             continue  # не соавторская папка: не считается пропуском
-        parts = normalize_coauthor_parts(name, index, first_words)
+        parts = normalize_coauthor_parts(name, index, first, last)
         if parts is None:
             run.count("coauthor_skipped")
             continue
@@ -9468,10 +9508,26 @@ def is_nick(name: str) -> bool:
     return any(ch.islower() for ch in letters) and any(ch.isdigit() for ch in name)
 
 
+def not_author_reason(name: str) -> str:
+    """Причина переноса в not-authors или пустая строка. Переносятся только явные не-авторы: одно слово целиком заглавными
+    («GAMES», «GAZETA_SUPER»); имя со словом AUTHOR_STOP или AUTHOR_COLLECTIVE либо «братья»; многословное имя со словом
+    NOT_AUTHOR_WORDS или целиком заглавным («ЦК»). Остальное не переносится и попадает в отчёт как kept."""
+    words = name.split()
+    norm_words = author_norm(name).split()
+    if len(words) == 1 and re.fullmatch(r"[\w-]+", name) and _shouted(name):
+        return "shouted"
+    if author_norm(name) in AUTHOR_STOP or "братья" in norm_words \
+            or any(word in AUTHOR_STOP or word in AUTHOR_COLLECTIVE for word in norm_words):
+        return "collective"
+    if len(words) > 1 and any(author_norm(word) in NOT_AUTHOR_WORDS or _shouted(word) for word in words):
+        return "not-author-word"
+    return ""
+
+
 def move_not_authors(cfg: dict[str, Any], dry_run: bool = False, out: Callable[[str], None] = print,
                      folders: set[str] | None = None) -> dict[str, Any]:
-    """not-authors: папка верхнего уровня категории not-person (folder_category), которая не ник (is_nick), переносится
-    целиком в «_1tmp/<имя>» (занятое имя — free_variant_name). Ники остаются авторами. Связи книг переносятся relink.
+    """not-authors: папка верхнего уровня категории not-person (folder_category), которая не ник (is_nick) и явный
+    не-автор (not_author_reason), переносится целиком в «_1tmp/<имя>» (занятое имя — free_variant_name). Ники остаются авторами. Связи книг переносятся relink.
     folders — только эти папки (правила мониторинга). Журнал reports/not-authors-*.jsonl: move с from/to для отката."""
     root = Path(cfg["books_dir"])
     db_path = cfg["db_path"]
@@ -9487,6 +9543,10 @@ def move_not_authors(cfg: dict[str, Any], dry_run: bool = False, out: Callable[[
             continue
         if is_nick(name):
             run.count("nick")
+            continue
+        if not not_author_reason(name):
+            run.count("kept")
+            journal_row(run, {"action": "kept", "folder": name, "status": "skip", "error": ""})
             continue
         dest = free_variant_name(cfg, root / UNSORTED_SECTION, name, taken, src=root / name)
         target = dest.relative_to(root).as_posix()
