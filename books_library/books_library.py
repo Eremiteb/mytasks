@@ -8772,6 +8772,37 @@ def distribute_coauthor(run: NightRun, root: Path, name: str, taken: set[Path], 
     return True
 
 
+def coauthor_part_has_folder(part: str, index: dict[frozenset[str], str], name: str) -> bool:
+    """Часть соавтора — «Фамилия Имя [Отчество]» без скобок, и у этого автора уже есть своя папка (не сама соавторская)."""
+    if "(" in part or ")" in part or not 2 <= len(part.split()) <= 3 or not person_name(part):
+        return False
+    key = author_key(part)
+    return key is not None and index.get(key, name) != name
+
+
+def distribute_coauthor_folders(run: NightRun, root: Path, pending: list[tuple[str, str]], taken: set[Path],
+                                folders: set[str] | None = None, skip: set[str] | None = None) -> None:
+    """Соавторские папки верхнего уровня без пары: «Громыко Ольга, Уланов Андрей». Папка берётся, только если каждый
+    соавтор уже имеет свою папку автора (coauthor_part_has_folder); иначе учитывается coauthor_skipped и папка не
+    трогается. folders — только эти папки; skip — уже обработанные в этом прогоне. Dry-run ничего не меняет."""
+    with os.scandir(root) as entries:
+        names = sorted(entry.name for entry in entries
+                       if entry.is_dir(follow_symlinks=False) and not entry.name.startswith(("_", ".")))
+    index = author_index(root)
+    for name in names:
+        if (folders is not None and name not in folders) or (skip and name in skip) or not (root / name).is_dir():
+            continue
+        parts = coauthor_parts(name)
+        if not parts or not all(coauthor_part_has_folder(part, index, name) for part in parts):
+            run.count("coauthor_skipped")
+            continue
+        if run.dry_run:
+            run.count("coauthor")
+            journal_row(run, {"action": "coauthor", "folder": name, "parts": parts, "status": "dry", "error": ""})
+            continue
+        distribute_coauthor(run, root, name, taken, pending)
+
+
 def remove_empty_folder(run: NightRun, folder: Path) -> bool:
     """Удаляет папку без файлов (только пустые подкаталоги) снизу вверх. True — удалена."""
     for current, _dirs, _files in os.walk(folder, topdown=False):
@@ -8792,7 +8823,7 @@ def author_variants(cfg: dict[str, Any], dry_run: bool = False, out: Callable[[s
     Общие книги склеиваются в папку с полным ФИО через merge_folder (как merge-authors). Пары manual остаются в очереди
     на решение во вкладке «Авторы». Решённые пары не пересчитываются. Папка, уже ушедшая в другую пару в этом прогоне,
     пропускается. folders — только пары, где есть одна из этих папок (правила мониторинга); очередь пар обновляется
-    целиком. Журнал построчно: откат по move и rmdir."""
+    целиком. Соавторские папки без пары разбираются distribute_coauthor_folders. Журнал построчно: откат по move и rmdir."""
     root = Path(cfg["books_dir"])
     db_path = cfg["db_path"]
     run = NightRun(cfg, "author-variants", dry_run, None, out)
@@ -8845,6 +8876,7 @@ def author_variants(cfg: dict[str, Any], dry_run: bool = False, out: Callable[[s
         gone.add(source)
         if not dry_run and not (root / source).exists():
             set_variant(db_path, a, b, "merged", target)
+    distribute_coauthor_folders(run, root, pending, taken, folders, skip=gone)
     flush_relinks(db_path, pending, force=True)
     s = run.stats
     prefix = "будет " if dry_run else ""

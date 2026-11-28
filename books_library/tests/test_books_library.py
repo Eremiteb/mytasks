@@ -2895,6 +2895,45 @@ def test_author_variants_coauthor_folder_is_distributed_by_copy(authors_cfg: dic
     assert db_rows(authors_cfg, "SELECT status, target FROM author_variants") == [("merged", "Громыко Ольга")]
 
 
+def test_author_variants_coauthor_folder_without_pair_is_distributed(authors_cfg: dict[str, Any]) -> None:
+    root = Path(authors_cfg["books_dir"])
+    (root / "Громыко Ольга").mkdir()
+    (root / "Уланов Андрей").mkdir()
+    write_txt(root / "Громыко Ольга, Уланов Андрей" / "Книга.txt", TXT_TEXT)
+
+    bl.author_variants(authors_cfg, out=lambda _line: None)
+
+    assert not (root / "Громыко Ольга, Уланов Андрей").exists()
+    first, second = root / "Громыко Ольга" / "Книга.txt", root / "Уланов Андрей" / "Книга.txt"
+    assert first.read_bytes() == second.read_bytes() == TXT_TEXT.encode("utf-8")
+    assert not os.path.samefile(first, second)
+
+
+def test_author_variants_coauthor_folder_without_author_folders_is_kept(authors_cfg: dict[str, Any]) -> None:
+    root = Path(authors_cfg["books_dir"])
+    write_txt(root / "Илья Ильф и Евгений Петров" / "Книга.txt", TXT_TEXT)
+
+    bl.author_variants(authors_cfg, out=lambda _line: None)
+
+    assert (root / "Илья Ильф и Евгений Петров" / "Книга.txt").read_bytes() == TXT_TEXT.encode("utf-8")
+    assert sorted(p.name for p in root.iterdir()) == ["Илья Ильф и Евгений Петров"]
+
+
+def test_author_variants_coauthor_dry_run_changes_nothing(authors_cfg: dict[str, Any]) -> None:
+    root = Path(authors_cfg["books_dir"])
+    (root / "Громыко Ольга").mkdir()
+    (root / "Уланов Андрей").mkdir()
+    write_txt(root / "Громыко Ольга, Уланов Андрей" / "Книга.txt", TXT_TEXT)
+    lines: list[str] = []
+
+    bl.author_variants(authors_cfg, dry_run=True, out=lines.append)
+
+    assert (root / "Громыко Ольга, Уланов Андрей" / "Книга.txt").is_file()
+    assert not (root / "Громыко Ольга" / "Книга.txt").exists()
+    assert not (root / "Уланов Андрей" / "Книга.txt").exists()
+    assert not Path(authors_cfg["db_path"]).exists()
+
+
 @pytest.mark.parametrize(("a", "b", "expected"), [
     ("Волков Алексей Алексеевич", "Волков Александр", False),
     ("Брэдбери Рэй Дуглас", "Бредбери Рэй", True),
