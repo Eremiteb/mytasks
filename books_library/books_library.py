@@ -1347,8 +1347,8 @@ WATCH_STATE: dict[str, Any] = {"interval": 0, "started": None, "last_check": Non
 # Правила библиотеки — шаги ночного конвейера (books-library-rework.service), которые можно ограничить папками;
 # check-folders и export-decisions — только ночью (отчёт и выгрузка по всей библиотеке).
 RULE_STEPS = ("fix-encoding", "reflow", "convert", "unpack-collections", "sort-underscore", "merge-authors", "author-variants",
-              "fix-misplaced", "dedup", "dedup-folders", "enrich-epub", "strip-suffix", "name-variants", "windows-names")
-RULE_FOLDER_STEPS = ("merge-authors", "author-variants", "fix-misplaced")  # один запуск на набор папок верхнего уровня
+              "fix-misplaced", "not-authors", "dedup", "dedup-folders", "enrich-epub", "strip-suffix", "name-variants", "windows-names")
+RULE_FOLDER_STEPS = ("merge-authors", "author-variants", "fix-misplaced", "not-authors")  # один запуск на набор папок верхнего уровня
 WATCH_RULES_MAX_SCOPES = 50  # больше папок сразу — массовая правка: правила применит ночной конвейер
 _RULES: dict[str, Any] = {"scopes": set(), "changed": 0.0}  # папки, ждущие правил, и время последнего изменения
 RULES_KEEP_DAYS = 90  # файлы журналов проходов правил старше — удаляются, их содержимое остаётся в сводке watch-rules-*.json
@@ -1404,7 +1404,8 @@ def rule_calls(cfg: dict[str, Any], step: str, scopes: list[str], authors: set[s
     root = Path(cfg["books_dir"])
     folders = {name for name in authors if (root / name).is_dir()}
     if step in RULE_FOLDER_STEPS:
-        func = {"merge-authors": merge_authors, "author-variants": author_variants, "fix-misplaced": fix_misplaced}[step]
+        func = {"merge-authors": merge_authors, "author-variants": author_variants, "fix-misplaced": fix_misplaced,
+                "not-authors": move_not_authors}[step]
         return [(step, lambda dry: func(cfg, dry, out=out, folders=folders))] if folders else []
     paths = sorted({scope for scope in scopes if (root / scope).is_dir()} | folders)
     if step == "unpack-collections":
@@ -7398,7 +7399,7 @@ def unzip_books(cfg: dict[str, Any], dry_run: bool = False, path: str | None = N
 # ----------------------------------------------------------------------
 
 CLI_COMMANDS = ("unpack-collections", "merge-authors", "sort-underscore", "misplaced", "check-folders", "purge-quarantine",
-                "move-books", "export-decisions", "import-decisions")
+                "move-books", "export-decisions", "import-decisions", "not-authors")
 COLLECTIONS_SECTION = "Сборники"  # section_name папки «_…» каталога книг: раздел сборников
 RELINK_BATCH = 1000  # пар переноса на один relink: при сбое связи и файлы расходятся не больше чем на пачку
 FOLDER_NAME_MAX = 120
@@ -7414,8 +7415,13 @@ AUTHOR_COLLECTIVE = frozenset({"коллектив", "составитель", "
 AUTHOR_PARTICLES = frozenset({"де", "фон", "ван", "да", "ди", "дю", "дель", "ла", "ле", "на", "эль", "аль", "ибн", "бен",
                               "аб", "ап", "ал", "ад", "оглы",
                               "van", "von", "de", "du", "da", "di", "del", "la", "le", "el", "al", "bin", "ibn"})
-PERSON_APOSTROPHES = ("'", "’")
+PERSON_APOSTROPHES = ("'", "’", "`")
 PERSON_PREFIX_LETTERS = frozenset({"д", "л", "о", "o", "d", "l"})  # «д'Артаньян», «О'Нил»
+# слова после имени, которые не проверяются как имя: «Лиддел Гарт сэр», «Миллер Уолтер младший», «ДеБилл Уолтер мл»
+PERSON_SUFFIXES = frozenset({"сэр", "мл", "младший", "старший", "ст", "jr", "sr"})
+ROMAN_NUMERALS = frozenset({"I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"})  # «Екатерина II» — не слово имени
+# не ники, даже если строчные и одно слово: коллективы, заглавия, стоп-слова (для is_nick)
+NICK_EXCLUDED = frozenset(word.casefold() for word in (AUTHOR_STOP | AUTHOR_COLLECTIVE | {"братья"}))
 COAUTHOR_SPLIT = re.compile(r", | и ")  # соавторы внутри одной записи автора: «Иван Иванов, Пётр Петров», «А и Б»
 INITIALS_WORD = re.compile(r"^((?:[А-ЯЁA-Z]\.)+)([А-ЯЁA-Z][а-яёa-z-]+)$")  # «И.Гарин», «И.О.Гарин» — инициалы у фамилии
 
@@ -7483,19 +7489,26 @@ def person_name(name: str) -> bool:
     одно слово целиком заглавными — аббревиатура, не имя; в смешанном
     регистре заглавных после первой буквы не больше половины (КОИ8-кракозябры вида «вБИТПЫЙО» отвергаются).
     Проверяется часть слова до первого дефиса. Слова без букв (инициалы с точкой и т. п.) пропускаются.
+    После приставки «О'»/«Д'»/«Л'» остаток может быть строчным («О'нил»). Суффиксы PERSON_SUFFIXES («сэр», «мл»,
+    «младший») и римские цифры (ROMAN_NUMERALS) пропускаются и словом имени не считаются.
     Инициалы («А.», «Р») — годны. Нет ни одного проверенного слова — False."""
     checked = 0
     acronym = False
     for word in name.split():
         part = word.split("-", 1)[0]
+        bare = part.rstrip(".")
+        if bare in ROMAN_NUMERALS or bare.casefold() in PERSON_SUFFIXES:
+            continue
+        lowercase_ok = False
         if len(part) > 2 and part[1] in PERSON_APOSTROPHES and part[0].casefold() in PERSON_PREFIX_LETTERS:
             part = part[2:]
+            lowercase_ok = True
         if part.casefold() in AUTHOR_PARTICLES:
             continue
         letters = [ch for ch in part if ch.isalpha()]
         if not letters:
             continue
-        if not letters[0].isupper():
+        if not lowercase_ok and not letters[0].isupper():
             return False
         if len(letters) > 1 and len(set(ch.casefold() for ch in letters)) == 1:
             return False  # «ЧЧЧЧ»: одна буква повтором — заглушка, не имя
@@ -9266,6 +9279,62 @@ def remove_emptied(run: NightRun, root: Path, tops: set[str]) -> None:
             remove_empty_folder(run, base)
 
 
+def is_nick(name: str) -> bool:
+    """Ник — одно слово без пробелов: строчные буквы, цифры, «_», «-», «.» («queen», «alex_p», «razor365») или смешанный
+    регистр с цифрами («Ray2000»). Слово целиком заглавными, стоп-слова и коллективы (NICK_EXCLUDED), названия из
+    нескольких слов и слова без букв — не ник."""
+    if len(name.split()) != 1 or name != name.strip() or name.casefold() in NICK_EXCLUDED:
+        return False
+    letters = [ch for ch in name if ch.isalpha()]
+    if not letters:
+        return False
+    if not any(ch.isupper() for ch in letters):
+        return True
+    return any(ch.islower() for ch in letters) and any(ch.isdigit() for ch in name)
+
+
+def move_not_authors(cfg: dict[str, Any], dry_run: bool = False, out: Callable[[str], None] = print,
+                     folders: set[str] | None = None) -> dict[str, Any]:
+    """not-authors: папка верхнего уровня категории not-person (folder_category), которая не ник (is_nick), переносится
+    целиком в «_1tmp/<имя>» (занятое имя — free_variant_name). Ники остаются авторами. Связи книг переносятся relink.
+    folders — только эти папки (правила мониторинга). Журнал reports/not-authors-*.jsonl: move с from/to для отката."""
+    root = Path(cfg["books_dir"])
+    db_path = cfg["db_path"]
+    run = NightRun(cfg, "not-authors", dry_run, None, out)
+    with os.scandir(root) as entries:
+        names = sorted(e.name for e in entries if e.is_dir(follow_symlinks=False) and folder_top_ok(e.name))
+    taken: set[Path] = set()
+    pending: list[tuple[str, str]] = []
+    for name in names:
+        if folders is not None and name not in folders:
+            continue
+        if folder_category(name) != "not-person":
+            continue
+        if is_nick(name):
+            run.count("nick")
+            continue
+        dest = free_variant_name(cfg, root / UNSORTED_SECTION, name, taken, src=root / name)
+        target = dest.relative_to(root).as_posix()
+        run.out(f"{name} → {target}")
+        if dry_run:
+            run.count("moved")
+            journal_row(run, {"action": "move", "from": name, "to": target, "status": "dry", "error": ""})
+            continue
+        try:
+            dest.parent.mkdir(exist_ok=True)
+            os.rename(root / name, dest)
+        except OSError as error:
+            run.count("errors")
+            journal_row(run, {"action": "error", "from": name, "to": target, "error": str(error)})
+            continue
+        run.count("moved")
+        journal_row(run, {"action": "move", "from": name, "to": target, "status": "moved", "error": ""})
+        pending.extend((row["path"], target + row["path"][len(name):]) for row in books_under(db_path, name))
+        flush_relinks(db_path, pending)
+    flush_relinks(db_path, pending, force=True)
+    return run.finish()
+
+
 def fix_misplaced(cfg: dict[str, Any], dry_run: bool = False, out: Callable[[str], None] = print,
                   folders: set[str] | None = None) -> dict[str, Any]:
     """Этап папок (folder_action), затем этап книг (select_moves/move_one), затем удаление опустевших папок.
@@ -10114,7 +10183,7 @@ def purge_quarantine(cfg: dict[str, Any], reasons: list[str], dry_run: bool) -> 
 
 
 FILE_CHANGING = ("fix-encoding", "reflow", "unpack-fb2zip", "convert", "dedup", "dedup-folders", "unzip-books",
-                 "author-variants", "reconvert-fb2", "fix-misplaced", "merge-folder", "strip-suffix", "name-variants", "windows-names", "enrich-epub")
+                 "author-variants", "reconvert-fb2", "fix-misplaced", "not-authors", "merge-folder", "strip-suffix", "name-variants", "windows-names", "enrich-epub")
 COMMANDS = ("scan", "migrate", *FILE_CHANGING)
 JOBS: dict[str, dict[str, Any]] = {}
 JOBS_LOCK = threading.Lock()
@@ -10134,7 +10203,7 @@ def command_params(command: str, raw: dict[str, Any]) -> dict[str, Any]:
         "unzip-books": {"path", "workers"}, "unpack-collections": {"path"}, "merge-authors": set(),
         "author-variants": set(), "sort-underscore": {"limit"},
         "reconvert-fb2": {"path", "workers", "limit", "sample", "out", "epubcheck"},
-        "misplaced": set(), "check-folders": set(), "fix-misplaced": set(),
+        "misplaced": set(), "check-folders": set(), "fix-misplaced": set(), "not-authors": set(),
         "export-decisions": set(), "import-decisions": set(),
         "merge-folder": {"from", "to", "non_books_to_quarantine"},
         "strip-suffix": {"path"}, "name-variants": {"path"}, "windows-names": {"path"}, "enrich-epub": {"path"}, "purge-quarantine": {"reasons"}, "move-books": {"list_path"},
@@ -10266,6 +10335,8 @@ def run_command(cfg: dict[str, Any], command: str, dry_run: bool, params: dict[s
             return check_folders(cfg, dry_run, out=out)
         if command == "fix-misplaced":
             return fix_misplaced(cfg, dry_run, out=out)
+        if command == "not-authors":
+            return move_not_authors(cfg, dry_run, out=out)
         if command == "merge-folder":
             return folder_merge(cfg, params["sources"], params["target"], dry_run, out=out,
                                 non_books_to_quarantine=params["non_books_to_quarantine"])
@@ -12320,7 +12391,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("command", nargs="?", choices=("serve", "scan", *FILE_CHANGING, *CLI_COMMANDS), default="serve",
                         help="serve (по умолчанию), scan, fix-encoding, reflow, unpack-fb2zip, convert, reconvert-fb2, dedup, dedup-folders, "
                              "unzip-books, unpack-collections, merge-authors, sort-underscore, author-variants, "
-                             "misplaced, check-folders (только отчёт), fix-misplaced, merge-folder (--from A --to B), strip-suffix, "
+                             "misplaced, check-folders (только отчёт), fix-misplaced, not-authors (явные не-авторы в _1tmp), merge-folder (--from A --to B), strip-suffix, "
                              "name-variants, windows-names, enrich-epub, move-books (--list ФАЙЛ) "
                              "или purge-quarantine (--reason R, необратимо)")
     parser.add_argument("--reason", dest="reasons", action="append", default=[],
@@ -12405,7 +12476,7 @@ def main(argv: list[str] | None = None) -> int:
                 raw = {"path": args.path}
             elif command == "sort-underscore":
                 raw = {"limit": args.limit}
-            elif command in ("author-variants", "misplaced", "check-folders", "fix-misplaced",
+            elif command in ("author-variants", "misplaced", "check-folders", "fix-misplaced", "not-authors",
                              "export-decisions", "import-decisions"):
                 raw = {}
             elif command == "merge-folder":
