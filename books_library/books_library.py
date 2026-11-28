@@ -7440,6 +7440,43 @@ def author_key(name: str) -> frozenset[str] | None:
     return frozenset(words)
 
 
+def _initial_part(part: str) -> bool:
+    """Часть инициала: одна заглавная буква или заглавная + одна строчная («Дж», «Ch»)."""
+    if not part.isalpha():
+        return False
+    if len(part) == 1:
+        return part.isupper()
+    return len(part) == 2 and part[0].isupper() and part[1].islower()
+
+
+def canonical_folder_name(name: str) -> str:
+    """Каноническое написание папки автора: пробел один, инициалы через «. » без точки в конце («Грекова Т. И»).
+    Слово целиком из инициалов — части через точку; слово с более длинной частью («L.Frank») и фамилия не меняются.
+    Двухбуквенная часть без точки («Дж») — инициал только после другого инициала, иначе «Иванов Ян» не тронуть."""
+    words = name.split()
+    if not words:
+        return ""
+    out = [words[0]]
+    letters: list[str] = []  # инициалы текущей группы
+    run_open = False
+    for word in words[1:]:
+        parts = [part for part in word.split(".") if part]
+        is_initials = bool(parts) and all(_initial_part(part) for part in parts) \
+            and ("." in word or run_open or all(len(part) == 1 for part in parts))
+        if is_initials:
+            letters.extend(parts)
+            run_open = True
+            continue
+        if letters:
+            out.append(". ".join(letters) + ".")  # после инициала идёт другое слово — точка нужна
+            letters = []
+        out.append(word)
+        run_open = False
+    if letters:
+        out.append(". ".join(letters))
+    return " ".join(out)
+
+
 def person_name(name: str) -> bool:
     """Похоже на имя человека, а не на название или жанр: каждое слово, кроме частиц AUTHOR_PARTICLES и приставок
     «д'»/«л'»/«o'», начинается с заглавной буквы; многословное имя целиком заглавными — годно при любой длине;
@@ -8221,6 +8258,53 @@ NAME_FIRST_MIN_GIVEN = 10  # этап «Имя Фамилия»: сколько 
 NAME_FIRST_SKIP = frozenset({"Марк Аврелий", "Виктор Поль-Эмиль", "Марк Эдвина"})  # настоящие «Имя Фамилия», не переставлять
 
 
+def merge_spelling(run: NightRun, db_path: str, root: Path, pending: list[tuple[str, str]], taken: set[Path],
+                   folders: set[str] | None = None) -> None:
+    """Этап «написание»: папки, различающиеся только пробелами и записью инициалов (canonical_folder_name), сводятся
+    к одной. Каноническая папка уже есть — остальные склеиваются в неё; нет — первая переименовывается, остальные
+    склеиваются в неё. Папки, различающиеся только регистром, не трогаются (это делает windows-names)."""
+    with os.scandir(root) as entries:
+        names = sorted(e.name for e in entries if e.is_dir(follow_symlinks=False) and not e.name.startswith(("_", ".")))
+    groups: dict[str, list[str]] = {}
+    for name in names:
+        groups.setdefault(canonical_folder_name(name), []).append(name)
+    for canon, group in sorted(groups.items()):
+        if group == [canon]:
+            continue
+        if folders is not None and not folders.intersection(group + [canon]):
+            continue
+        if any(other != canon and other.casefold() == canon.casefold() for other in names):
+            continue  # регистр: windows-names
+        exists = canon in group  # каноническая папка уже есть (канон — неизменяемое написание)
+        for name in group:
+            if name == canon:
+                continue
+            rows = books_under(db_path, name)
+            if exists:
+                known = {row["path"] for row in rows}
+                merge_folder(run, db_path, root, name, canon, [canon], known, taken, pending)
+                run.count("spelling")
+                continue
+            if run.dry_run:
+                run.count("spelling")
+                journal_row(run, {"action": "spelling", "short": name, "full": canon, "candidates": [canon],
+                                  "moved": 0, "status": "dry", "error": ""})
+                exists = True
+                continue
+            try:
+                os.rename(root / name, root / canon)
+            except OSError as error:
+                run.count("errors")
+                journal_row(run, {"action": "error", "short": name, "full": canon, "error": str(error)})
+                continue
+            run.count("spelling")
+            pending.extend((row["path"], canon + row["path"][len(name):]) for row in rows)
+            flush_relinks(db_path, pending)
+            journal_row(run, {"action": "spelling", "short": name, "full": canon, "candidates": [canon],
+                              "moved": 0, "status": "done", "error": ""})
+            exists = True
+
+
 def merge_initials(run: NightRun, db_path: str, root: Path, pending: list[tuple[str, str]], taken: set[Path],
                    folders: set[str] | None = None) -> None:
     """Этап «инициалы»: папка «Фамилия И. О» или «Фамилия И» → единственная полная папка того же автора (initials_folder).
@@ -8288,7 +8372,8 @@ def merge_authors(cfg: dict[str, Any], dry_run: bool = False, out: Callable[[str
     всех книг БД (индекс один раз на прогон) и начало текста книг папки из кэша текста (без извлечения текста;
     промах кэша — пропуск). Результат принимается, только если третье слово — отчество (PATRONYMIC_RE). Один полный
     вариант из источников — переименование или склейка; несколько — неоднозначное.
-    После отчеств — два этапа, каждый со своим пересчётом author_index: «инициалы» (папка «Фамилия И. О» → полная
+    После отчеств — три этапа, каждый со своим пересчётом author_index: «написание» (папки, различающиеся пробелами
+    и записью инициалов, → canonical_folder_name), «инициалы» (папка «Фамилия И. О» → полная
     папка того же автора, только однозначная) и «Имя Фамилия» (папка «Иван Петров» → «Петров Иван» или склейка
     в единственную полную папку; порядок определяется по частотам слов в именах папок).
     folders — только пары, где есть одна из этих папок (правила мониторинга)."""
@@ -8377,6 +8462,7 @@ def _merge_authors(cfg: dict[str, Any], dry_run: bool, out: Callable[[str], None
         flush_relinks(db_path, pending)
         journal_row(run, {"action": "rename", "short": short, "full": full, "candidates": candidates, "moved": 0,
                           "status": "done", "error": ""})
+    merge_spelling(run, db_path, root, pending, taken, folders)
     merge_initials(run, db_path, root, pending, taken, folders)
     merge_name_first(run, db_path, root, pending, taken, folders)
     flush_relinks(db_path, pending, force=True)

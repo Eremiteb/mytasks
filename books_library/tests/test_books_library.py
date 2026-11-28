@@ -2454,6 +2454,75 @@ def test_merge_dry_run_changes_nothing(tmp_path: Path, monkeypatch: pytest.Monke
         assert [r[0] for r in conn.execute("SELECT path FROM marks")] == ["Иванов Иван/a.txt"]
 
 
+@pytest.mark.parametrize(("name", "expected"), [
+    ("Грекова Т.И", "Грекова Т. И"),
+    ("Грекова Т И", "Грекова Т. И"),
+    ("Cast P.C", "Cast P. C"),
+    ("Cast P. C", "Cast P. C"),
+    ("Тимошенко  Наталья", "Тимошенко Наталья"),
+    ("Паркер К Дж", "Паркер К. Дж"),
+    ("Паркер К. Дж", "Паркер К. Дж"),
+    ("Живой А. Я", "Живой А. Я"),
+    ("Живой А.Я", "Живой А. Я"),
+    ("Adler H G", "Adler H. G"),
+    ("Иванов И.О.", "Иванов И. О"),
+    ("Baum L.Frank", "Baum L.Frank"),
+    ("M.A.de", "M.A.de"),
+    ("Иванов Иван Иванович", "Иванов Иван Иванович"),
+    ("Иванов Ян", "Иванов Ян"),
+    ("  Иванов   И.  О  ", "Иванов И. О"),
+])
+def test_canonical_folder_name(name: str, expected: str) -> None:
+    assert bl.canonical_folder_name(name) == expected
+
+
+def test_merge_spelling_joins_folder_with_other_spelling(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = merge_cfg(tmp_path, monkeypatch, {
+        "Грекова Т.И/a.txt": "А.\n",
+        "Грекова Т. И/b.txt": "Б.\n",
+    })
+    root = Path(cfg["books_dir"])
+
+    stats = bl.merge_authors(cfg)
+
+    assert stats["spelling"] == 1
+    assert not (root / "Грекова Т.И").exists()
+    assert (root / "Грекова Т. И" / "a.txt").read_text(encoding="utf-8") == "А.\n"
+    assert (root / "Грекова Т. И" / "b.txt").is_file()
+    paths = sorted(row["path"] for row in bl.books_under(cfg["db_path"], "Грекова Т. И"))
+    assert paths == ["Грекова Т. И/a.txt", "Грекова Т. И/b.txt"]
+
+
+def test_merge_spelling_renames_double_space_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = merge_cfg(tmp_path, monkeypatch, {"Тимошенко  Наталья/a.txt": "А.\n"})
+    root = Path(cfg["books_dir"])
+
+    stats = bl.merge_authors(cfg)
+
+    assert stats["spelling"] == 1
+    assert not (root / "Тимошенко  Наталья").exists()
+    assert (root / "Тимошенко Наталья" / "a.txt").is_file()
+    paths = [row["path"] for row in bl.books_under(cfg["db_path"], "Тимошенко Наталья")]
+    assert paths == ["Тимошенко Наталья/a.txt"]
+
+
+def test_merge_spelling_dry_run_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = merge_cfg(tmp_path, monkeypatch, {
+        "Cast P.C/c.txt": "В.\n",
+        "Cast P. C/d.txt": "Г.\n",
+        "Паркер К Дж/e.txt": "Д.\n",
+    })
+    root = Path(cfg["books_dir"])
+
+    stats = bl.merge_authors(cfg, dry_run=True, out=lambda _line: None)
+
+    assert stats["spelling"] == 2
+    assert (root / "Cast P.C" / "c.txt").is_file()
+    assert (root / "Cast P. C" / "d.txt").is_file()
+    assert (root / "Паркер К Дж" / "e.txt").is_file()
+    assert not (root / "Паркер К. Дж").exists()
+
+
 def test_merge_initials_folder_joins_full_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = merge_cfg(tmp_path, monkeypatch, {
         "Загоскин М. Н/a.txt": "А.\n",
