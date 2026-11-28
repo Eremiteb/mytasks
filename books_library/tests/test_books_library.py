@@ -3508,6 +3508,51 @@ def test_fix_misplaced_dry_run_changes_nothing(tmp_path: Path, monkeypatch: pyte
     assert not (root / "Сидоров Иван" / "A.fb2").exists()
 
 
+@pytest.mark.parametrize("name", [
+    "О'брайан Патрик", "Д'агата Джузеппе", "Д’азельо Массимо", "Гир Кэтлин О'нил", "Прево Антуан-Франсуа д`Экзиль",
+    "Лиддел Гарт сэр", "Миллер Уолтер младший", "ДеБилл Уолтер мл", "Екатерина II", "Николай II (Романов)",
+])
+def test_folder_category_keeps_real_people_with_apostrophes_suffixes_and_numerals(name: str) -> None:
+    assert bl.folder_category(name) != "not-person"
+
+
+@pytest.mark.parametrize("name", ["GAMES", "ВКП(б) Комиссия ЦК"])
+def test_folder_category_marks_explicit_non_authors(name: str) -> None:
+    assert bl.folder_category(name) == "not-person"
+
+
+@pytest.mark.parametrize(("name", "expected"), [
+    ("queen", True), ("alex_p", True), ("razor365", True), ("Ray2000", True),
+    ("GAMES", False), ("GAZETA_SUPER", False), ("Queen", False), ("братья", False), ("1984", False), ("II Chapter", False),
+])
+def test_is_nick_accepts_only_login_like_single_words(name: str, expected: bool) -> None:
+    assert bl.is_nick(name) is expected
+
+
+def test_not_authors_moves_explicit_non_authors_and_keeps_nicks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = merge_cfg(tmp_path, monkeypatch, {"GAMES/a.txt": "А.\n", "razor365/a.txt": "Б.\n"})
+    root = Path(cfg["books_dir"])
+
+    stats = bl.move_not_authors(cfg, out=lambda _line: None)
+
+    assert stats["moved"] == 1
+    assert stats["nick"] == 1
+    assert (root / "_1tmp" / "GAMES" / "a.txt").is_file()
+    assert not (root / "GAMES").exists()
+    assert (root / "razor365" / "a.txt").is_file()
+
+
+def test_not_authors_dry_run_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = merge_cfg(tmp_path, monkeypatch, {"GAMES/a.txt": "А.\n"})
+    root = Path(cfg["books_dir"])
+
+    stats = bl.move_not_authors(cfg, dry_run=True, out=lambda _line: None)
+
+    assert stats["moved"] == 1
+    assert (root / "GAMES" / "a.txt").is_file()
+    assert not (root / "_1tmp").exists()
+
+
 def test_merge_folder_renames_when_target_missing_and_relinks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = merge_cfg(tmp_path, monkeypatch, {"Иван Петров/a.txt": "А.\n"})
     root = Path(cfg["books_dir"])
