@@ -5,6 +5,7 @@
   scan            — проиндексировать каталог книг (инкрементально по размеру и mtime);
   serve           — запустить веб-интерфейс (по умолчанию);
   fix-encoding    — вылечить кодировку: fb2 с заявленной не UTF-8 при тексте в UTF-8, txt в cp1251 → UTF-8;
+  reflow          — txt и epub с жёсткими переносами строк → абзацы, одна строка на абзац (исходник в edited/);
   unpack-fb2zip   — извлечь .fb2 из *.fb2.zip рядом с архивом; с --multi — и из многокнижных .zip (папка, md5, --out);
   convert         — DOC/DOCX/RTF/ODT/MHT → EPUB (или FB2) через pandoc/LibreOffice;
   reconvert-fb2   — calibre-epub из fb2 пересобрать собственным конвертером fb2 → EPUB 3 (с --dry-run и --sample);
@@ -12,7 +13,7 @@
   -n, --dry-run   — ничего не менять: показать план (для scan — что будет добавлено,
                     обновлено и удалено из каталога; для serve — адрес и пути).
 
-Веб-интерфейс и scan файлы книг только читают. Меняют файлы только служебные режимы fix-encoding,
+Веб-интерфейс и scan файлы книг только читают. Меняют файлы только служебные режимы fix-encoding, reflow,
 unpack-fb2zip и convert — с обязательным предварительным --dry-run и JSON-отчётом перед изменениями.
 Статусы чтения, оценки, избранное, заметки, полки и позиция чтения хранятся в той же БД
 по относительному пути книги и переживают пересканирование.
@@ -1345,7 +1346,7 @@ WATCH_STATE: dict[str, Any] = {"interval": 0, "started": None, "last_check": Non
                                "rules": 0, "last_rules": None}
 # Правила библиотеки — шаги ночного конвейера (books-library-rework.service), которые можно ограничить папками;
 # check-folders и export-decisions — только ночью (отчёт и выгрузка по всей библиотеке).
-RULE_STEPS = ("fix-encoding", "convert", "unpack-collections", "sort-underscore", "merge-authors", "author-variants",
+RULE_STEPS = ("fix-encoding", "reflow", "convert", "unpack-collections", "sort-underscore", "merge-authors", "author-variants",
               "fix-misplaced", "dedup", "dedup-folders", "enrich-epub", "strip-suffix", "name-variants", "windows-names")
 RULE_FOLDER_STEPS = ("merge-authors", "author-variants", "fix-misplaced")  # один запуск на набор папок верхнего уровня
 WATCH_RULES_MAX_SCOPES = 50  # больше папок сразу — массовая правка: правила применит ночной конвейер
@@ -1419,6 +1420,7 @@ def rule_calls(cfg: dict[str, Any], step: str, scopes: list[str], authors: set[s
                 for p in paths if p.startswith("_")]
     calls: dict[str, Callable[[bool, str], Any]] = {
         "fix-encoding": lambda dry, p: fix_encoding(cfg, dry, p, "all", out=out),
+        "reflow": lambda dry, p: reflow(cfg, dry, p, out=out),
         "convert": lambda dry, p: convert_fb2(cfg, dry, p, None, out=out),
         "dedup": lambda dry, p: dedup(cfg, dry, p, None, out=out),
         "dedup-folders": lambda dry, p: dedup_folders(cfg, dry, p, None, out=out),
@@ -4502,6 +4504,366 @@ def fix_encoding(cfg: dict[str, Any], dry_run: bool = False, path: str | None = 
 
     errors: list[str] = []
     parallel(walk_files(run.target, suffixes, errors), one, cfg["workers"], run)
+    for error in errors[:20]:
+        say(f"ошибка обхода: {error}", "walk_error", logging.WARNING, detail=error)
+    return run.finish({"walk_errors": errors[:200]})
+
+
+# ----------------------------------------------------------------------
+# reflow: книги с жёсткими переносами строк (txt и xhtml в epub) → абзацы, одна строка на абзац
+# ----------------------------------------------------------------------
+
+REFLOW_LINE_MIN, REFLOW_LINE_MAX, REFLOW_LINE_LONGEST = 50, 90, 100  # длины строк жёстко перенесённого текста
+REFLOW_SENTENCE_END = ".!?…»\"”"
+REFLOW_SCENE = re.compile(r"\*(?:\s*\*){2}")  # «* * *» — разрыв сцены: отдельный абзац
+REFLOW_GLUE = re.compile(r"([^\W\d_])-\s+(?=[^\W\d_])")  # слово, перенесённое через дефис, для сверки слов
+REFLOW_BR = re.compile(r"<br\s*/?>", re.I)
+REFLOW_P = re.compile(r"<p>(.*?)</p>", re.S)  # только простые абзацы без атрибутов
+REFLOW_PRE = re.compile(r"<pre\b[^>]*>(.*?)</pre\s*>", re.I | re.S)
+REFLOW_SKIP = re.compile(r"<(aside|table|ul|ol|blockquote|figure)\b.*?</\1\s*>", re.I | re.S)  # сноски, списки, таблицы
+REFLOW_BODY = re.compile(r"(<body\b[^>]*>)(.*)(</body\s*>)", re.I | re.S)
+REFLOW_OPEN_TAG = re.compile(r"<[a-zA-Z][^>]*(?<!/)>")
+REFLOW_CLOSE_TAG = re.compile(r"</[a-zA-Z][^>]*>")
+REFLOW_SUFFIXES = (".txt", ".epub")
+REFLOW_INDENT_SHARE = 0.10  # доля непустых простых <p> с отступом — признак режима отступов
+REFLOW_SPACE_LEAD = re.compile(r"^(?:[ \t\r\n\u00a0]|&#160;|&nbsp;|&#xa0;)+", re.I)
+REFLOW_SPACE_TRAIL = re.compile(r"(?:[ \t\r\n\u00a0]|&#160;|&nbsp;|&#xa0;)+$", re.I)
+
+
+def reflow_join(parts: list[str]) -> str:
+    """Строки одного абзаца через пробел; перенос через дефис («кое-» + «что») склеивается без пробела."""
+    text = ""
+    for part in parts:
+        if not text:
+            text = part
+        elif re.search(r"[^\W\d_]-$", text) and part[:1].islower():
+            text += part
+        else:
+            text += " " + part
+    return text
+
+
+def reflow_words(text: str) -> list[str]:
+    """Слова текста для сверки до и после преобразования: переносы через дефис склеены."""
+    return REFLOW_GLUE.sub(r"\1-", text).split()
+
+
+def txt_is_hard_wrapped(text: str) -> bool:
+    """Жёсткие переносы: непустых строк ≥ 20, у ≥ 70 % длина 50–90 символов, самая длинная ≤ 100, и разметка абзацев —
+    строки с отступом ≥ 3 пробела или пустые строки, не меньше 3 % непустых. Абзац в одну строку — False."""
+    lines = [line.expandtabs(8).rstrip() for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+    filled = [line for line in lines if line.strip()]
+    if len(filled) < 20:
+        return False
+    lengths = [len(line) for line in filled]
+    if max(lengths) > REFLOW_LINE_LONGEST:
+        return False
+    if sum(REFLOW_LINE_MIN <= length <= REFLOW_LINE_MAX for length in lengths) < 0.7 * len(filled):
+        return False
+    indented = sum(len(line) - len(line.lstrip(" ")) >= 3 for line in filled)
+    blanks = sum(not line.strip() for line in lines)
+    return indented >= 0.03 * len(filled) or blanks >= 0.03 * len(filled)
+
+
+def txt_paragraphs(text: str) -> str:
+    """Жёсткие переносы → абзацы: пустая строка или строка с отступом ≥ 3 пробела начинает абзац, остальные строки
+    склеиваются через пробел (reflow_join). Пустые строки исходника — одна пустая строка в результате; «* * *» — отдельный
+    абзац. Повторные пробелы схлопываются. Результат — строки через перевод строки, с переводом строки в конце."""
+    out: list[str] = []
+    parts: list[str] = []
+
+    def flush() -> None:
+        if parts:
+            out.append(reflow_join(parts))
+            parts.clear()
+
+    for raw in text.replace("\r\n", "\n").replace("\r", "\n").expandtabs(8).split("\n"):
+        line = " ".join(raw.split())
+        if not line:
+            flush()
+            if out and out[-1]:
+                out.append("")
+            continue
+        if REFLOW_SCENE.fullmatch(line):
+            flush()
+            out.append(line)
+            continue
+        if len(raw) - len(raw.lstrip(" ")) >= 3:
+            flush()
+        parts.append(line)
+    flush()
+    while out and not out[-1]:
+        out.pop()
+    return "\n".join(out) + "\n" if out else ""
+
+
+def _reflow_plain(markup: str) -> str:
+    """Текст фрагмента XHTML без разметки: <br/> — пробел, сущности раскрыты, пробелы схлопнуты."""
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", "", REFLOW_BR.sub(" ", markup))).split())
+
+
+def _pre_text(inner: str) -> str:
+    """Текст <pre> для txt-преобразования: <br/> — перевод строки, разметка убрана, сущности раскрыты."""
+    return html.unescape(re.sub(r"<[^>]+>", "", REFLOW_BR.sub("\n", inner)))
+
+
+def reflow_markup_words(markup: str) -> list[str]:
+    """Слова тела XHTML для сверки: любой тег — граница слова."""
+    return reflow_words(html.unescape(re.sub(r"<[^>]+>", " ", markup)))
+
+
+def _reflow_paragraphs(body: str) -> list[re.Match[str]]:
+    """Простые <p> тела вне сносок, таблиц, списков и цитат."""
+    skip = [match.span() for match in REFLOW_SKIP.finditer(body)]
+    return [match for match in REFLOW_P.finditer(body) if not any(start <= match.start() < end for start, end in skip)]
+
+
+def xhtml_is_hard_wrapped(body: str) -> bool:
+    """Строки тела — абзацы и строки внутри <p> через <br/>: не меньше 20, у ≥ 70 % длина 50–90 символов,
+    у ≥ 60 % нет знака конца предложения в конце."""
+    lines: list[str] = []
+    for match in _reflow_paragraphs(body):
+        for piece in REFLOW_BR.split(match.group(1)):
+            text = _reflow_plain(piece)
+            if text:
+                lines.append(text)
+    if len(lines) < 20:
+        return False
+    fits = sum(REFLOW_LINE_MIN <= len(line) <= REFLOW_LINE_MAX for line in lines)
+    open_ends = sum(line[-1] not in REFLOW_SENTENCE_END for line in lines)
+    return fits >= 0.7 * len(lines) and open_ends >= 0.6 * len(lines)
+
+
+def _reflow_fits(last: str, nxt: str) -> bool:
+    """Следующий абзац продолжает предыдущий: обе строки 50–90 символов, предыдущая не кончается знаком конца
+    предложения, следующая начинается со строчной буквы."""
+    return (REFLOW_LINE_MIN <= len(last) <= REFLOW_LINE_MAX and REFLOW_LINE_MIN <= len(nxt) <= REFLOW_LINE_MAX
+            and last[-1] not in REFLOW_SENTENCE_END and nxt[0].islower())
+
+
+def _reflow_tidy(markup: str) -> str:
+    """Абзац без ведущих и хвостовых пробелов (в т. ч. &#160;); повторные пробелы в текстовых узлах — один. Разметка
+    сохраняется."""
+    parts = re.split(r"(<[^>]+>)", markup)  # текстовые узлы — чётные индексы
+    for index in range(0, len(parts), 2):
+        parts[index] = re.sub(r"[ \t\r\n]+", " ", parts[index])
+    for index in range(0, len(parts), 2):
+        parts[index] = REFLOW_SPACE_LEAD.sub("", parts[index])
+        if parts[index]:
+            break
+    for index in range(len(parts) - 1, -1, -2):
+        parts[index] = REFLOW_SPACE_TRAIL.sub("", parts[index])
+        if parts[index]:
+            break
+    return "".join(parts)
+
+
+def _reflow_indented(inner: str) -> bool:
+    """Абзац начинается с отступа: не меньше 3 пробелов или неразрывных пробелов (&#160;, U+00A0)."""
+    lead = re.sub(r"&#160;|&nbsp;|&#xa0;", "\u00a0", inner, flags=re.I)
+    return len(lead) - len(lead.lstrip(" \u00a0")) >= 3
+
+
+def _reflow_indent_mode(paras: list[re.Match[str]]) -> bool:
+    """Режим отступов: не меньше REFLOW_INDENT_SHARE непустых простых <p> начинаются с отступа."""
+    filled = [match for match in paras if _reflow_plain(match.group(1))]
+    indented = sum(_reflow_indented(match.group(1)) for match in filled)
+    return indented > 0 and indented >= REFLOW_INDENT_SHARE * len(filled)
+
+
+def _reflow_groups(body: str, paras: list[re.Match[str]]) -> list[list[re.Match[str]]]:
+    """Подряд идущие простые <p>: между ними в исходнике только пробелы."""
+    groups: list[list[re.Match[str]]] = []
+    for match in paras:
+        if groups and not body[groups[-1][-1].end():match.start()].strip():
+            groups[-1].append(match)
+        else:
+            groups.append([match])
+    return groups
+
+
+def _reflow_items(group: list[re.Match[str]], indent: bool) -> tuple[list[str], bool]:
+    """Абзацы группы (разметка) и признак склейки. Режим отступов: <p> с отступом, после пустого <p> или «* * *»
+    начинает абзац, остальные клеятся к предыдущему; пустые <p> — разделители и в результат не попадают. Без режима
+    отступов — склейка по _reflow_fits. Перенос через дефис — без пробела."""
+    items: list[str] = []
+    merged = False
+    brk = True  # следующий <p> начинает абзац
+    last = ""  # текст последнего <p> для _reflow_fits
+    for match in group:
+        inner = match.group(1)
+        plain = _reflow_plain(inner)
+        if not plain:
+            brk = True
+            continue
+        if REFLOW_SCENE.fullmatch(plain):
+            items.append(_reflow_tidy(inner))
+            brk = True
+            continue
+        glue = bool(items) and not brk and (not _reflow_indented(inner) if indent else _reflow_fits(last, plain))
+        if glue:
+            hyphen = re.search(r"[^\W\d_]-$", _reflow_plain(items[-1])) is not None and plain[:1].islower()
+            items[-1] += ("" if hyphen else " ") + _reflow_tidy(inner)
+            merged = True
+        else:
+            items.append(_reflow_tidy(inner))
+        last, brk = plain, False
+    return items, merged
+
+
+def _reflow_merge(body: str) -> str:
+    """Группы простых <p> → абзацы (_reflow_items). Без режима отступов группа без склейки не трогается; в режиме
+    отступов переписываются все группы, пробелы выравнивания убираются."""
+    paras = _reflow_paragraphs(body)
+    indent = _reflow_indent_mode(paras)
+    out: list[str] = []
+    cursor = 0
+    for group in _reflow_groups(body, paras):
+        items, merged = _reflow_items(group, indent)
+        if merged or indent:
+            out += [body[cursor:group[0].start()], "".join(f"<p>{item}</p>" for item in items)]
+            cursor = group[-1].end()
+    out.append(body[cursor:])
+    return "".join(out)
+
+
+def _reflow_new_line(nxt: str) -> bool:
+    """Текст после <br/> начинает новый абзац: отступ, неразрывный пробел или тире диалога."""
+    return re.match(r"\s|&#160;|&nbsp;|&#xa0;", nxt, re.I) is not None or _reflow_plain(nxt)[:1] in ("—", "–")
+
+
+def _reflow_depth(markup: str) -> int:
+    """Сколько inline-тегов открыто и не закрыто во фрагменте: 0 — перенос абзаца не разрывает разметку."""
+    return len(REFLOW_OPEN_TAG.findall(markup)) - len(REFLOW_CLOSE_TAG.findall(markup))
+
+
+def _reflow_break(inner: str) -> str:
+    """<br/> внутри абзаца: новый абзац — если следующая строка с отступом или тире и перед переносом нет открытой
+    разметки; иначе пробел (при переносе через дефис — без пробела). Текст и разметка сохраняются."""
+    parts = re.split(r"(<br\s*/?>)", inner, flags=re.I)
+    out: list[str] = []
+    seg = ""  # текст текущего абзаца до переноса
+    for index, part in enumerate(parts):
+        if index % 2 == 0:
+            out.append(part)
+            seg += part
+            continue
+        nxt = parts[index + 1]
+        if _reflow_depth(seg) == 0 and _reflow_new_line(nxt):
+            out.append("</p><p>")
+            seg = ""
+        else:
+            hyphen = re.search(r"[^\W\d_]-$", _reflow_plain(seg)) is not None and _reflow_plain(nxt)[:1].islower()
+            sep = "" if hyphen else " "
+            out.append(sep)
+            seg += sep
+    return "".join(out)
+
+
+def _reflow_split(body: str) -> str:
+    """<br/>-строки внутри простых <p> — абзацы или пробелы (_reflow_break); пробелы новых абзацев — _reflow_tidy."""
+    out: list[str] = []
+    cursor = 0
+    for match in _reflow_paragraphs(body):
+        inner = _reflow_break(match.group(1))
+        if inner != match.group(1):
+            inner = "</p><p>".join(_reflow_tidy(part) for part in inner.split("</p><p>"))
+            out += [body[cursor:match.start()], f"<p>{inner}</p>"]
+            cursor = match.end()
+    out.append(body[cursor:])
+    return "".join(out)
+
+
+def _reflow_pre(inner: str) -> str:
+    """<pre> с текстом книги → абзацы (txt_paragraphs); пустая строка — пустой абзац."""
+    lines = txt_paragraphs(_pre_text(inner)).splitlines()
+    return "".join('<p class="empty-line">&#160;</p>' if not line else f"<p>{html.escape(line, quote=False)}</p>"
+                   for line in lines)
+
+
+def xhtml_reflow(body: str) -> str:
+    """Тело XHTML с жёсткими переносами → абзацы. Если книга в целом с жёсткими переносами (xhtml_is_hard_wrapped), строки
+    простых <p> склеиваются и <br/>-строки разделяются; каждый <pre> с таким текстом (txt_is_hard_wrapped) — абзацами.
+    Сноски, таблицы, списки и атрибутные абзацы не трогаются; inline-разметка сохраняется."""
+    if xhtml_is_hard_wrapped(body):
+        body = _reflow_split(_reflow_merge(body))
+    return REFLOW_PRE.sub(lambda match: _reflow_pre(match.group(1))
+                          if txt_is_hard_wrapped(_pre_text(match.group(1))) else match.group(0), body)
+
+
+def _reflow_txt(run: NightRun, full: Path) -> None:
+    try:
+        text = full.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        run.record("skipped", full, reason="не UTF-8: см. fix-encoding")
+        return
+    if not txt_is_hard_wrapped(text):
+        run.record("skip-not-wrapped", full)
+        return
+    new = txt_paragraphs(text)
+    if new == text:
+        run.record("skip-not-wrapped", full)
+        return
+    if reflow_words(new) != reflow_words(text):
+        run.record("error", full, reason="последовательность слов изменилась; файл не тронут")
+        return
+    if not run.dry_run:
+        run.backup(full, "edited")
+        atomic_write(full, new.encode("utf-8"), "reflow")
+    run.record("reflowed", full, format="txt", lines_before=len(text.splitlines()),
+               paragraphs=sum(1 for line in new.splitlines() if line))
+
+
+def _reflow_epub(run: NightRun, full: Path) -> None:
+    payloads: dict[str, bytes] = {}
+    with zipfile.ZipFile(full) as archive:
+        epub = Epub(archive)
+        for name in epub.spine():
+            if not name.lower().endswith((".xhtml", ".html", ".htm")):
+                continue
+            text = zip_read(archive, name, EDIT_MEMBER_MAX).decode("utf-8")
+            match = REFLOW_BODY.search(text)
+            if not match:
+                continue
+            body = match.group(2)
+            new_body = xhtml_reflow(body)
+            if new_body == body:
+                continue
+            if reflow_markup_words(new_body) != reflow_markup_words(body):
+                raise ValueError(f"{name}: последовательность слов изменилась; файл не тронут")
+            payloads[name] = (text[:match.start(2)] + new_body + text[match.end(2):]).encode("utf-8")
+    if not payloads:
+        run.record("skip-not-wrapped", full)
+        return
+    if not run.dry_run:
+        run.backup(full, "edited")
+        _zip_rewrite(full, payloads)
+    run.record("reflowed", full, format="epub", files=sorted(payloads))
+
+
+def reflow(cfg: dict[str, Any], dry_run: bool = False, path: str | None = None,
+           out: Callable[[str], None] = print) -> dict[str, Any]:
+    """Режим reflow: txt и epub с жёсткими переносами строк переводятся в абзацы — одна строка на абзац. Исходник
+    копируется в карантин edited/ перед записью; слова до и после сверяются — при расхождении error, файл не трогается.
+    Журнал: reflowed, skip-not-wrapped, skipped (не UTF-8 в txt, больше reader_max_mb), error. Ошибка одного файла
+    не роняет прогон."""
+    run = NightRun(cfg, "reflow", dry_run, path, out)
+
+    def one(item: tuple[Path, int]) -> None:
+        full, size = item
+        if size > run.limit:
+            run.record("skipped", full, reason="больше reader_max_mb")
+            return
+        try:
+            if full.name.lower().endswith(".epub"):
+                _reflow_epub(run, full)
+            else:
+                _reflow_txt(run, full)
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile, EOFError) as error:
+            run.record("error", full, reason=f"{type(error).__name__}: {error}")
+
+    errors: list[str] = []
+    parallel(walk_files(run.target, REFLOW_SUFFIXES, errors), one, cfg["workers"], run)
     for error in errors[:20]:
         say(f"ошибка обхода: {error}", "walk_error", logging.WARNING, detail=error)
     return run.finish({"walk_errors": errors[:200]})
@@ -9665,7 +10027,7 @@ def purge_quarantine(cfg: dict[str, Any], reasons: list[str], dry_run: bool) -> 
     return stats
 
 
-FILE_CHANGING = ("fix-encoding", "unpack-fb2zip", "convert", "dedup", "dedup-folders", "unzip-books",
+FILE_CHANGING = ("fix-encoding", "reflow", "unpack-fb2zip", "convert", "dedup", "dedup-folders", "unzip-books",
                  "author-variants", "reconvert-fb2", "fix-misplaced", "merge-folder", "strip-suffix", "name-variants", "windows-names", "enrich-epub")
 COMMANDS = ("scan", "migrate", *FILE_CHANGING)
 JOBS: dict[str, dict[str, Any]] = {}
@@ -9678,7 +10040,7 @@ def command_params(command: str, raw: dict[str, Any]) -> dict[str, Any]:
     if command not in (*COMMANDS, *CLI_COMMANDS):
         raise ConfigError(f"неизвестная команда {command!r}; допустимо: {', '.join(COMMANDS)}")
     allowed = {
-        "scan": {"reparse"}, "migrate": set(), "fix-encoding": {"path", "only"},
+        "scan": {"reparse"}, "migrate": set(), "fix-encoding": {"path", "only"}, "reflow": {"path"},
         "unpack-fb2zip": {"path", "max_mb", "multi", "out", "delete_source", "ignore_md5"},
         "convert": {"path", "only", "to", "overwrite", "skip_newer", "exclude", "author", "title_mode", "toc", "toc_depth",
                     "delete_source", "workers", "allow_no_author"},
@@ -9792,6 +10154,8 @@ def run_command(cfg: dict[str, Any], command: str, dry_run: bool, params: dict[s
             return {"schema": migrate_database(cfg["db_path"], dry_run, out=out)}
         if command == "fix-encoding":
             return fix_encoding(cfg, dry_run, params["path"], params["only"], out=out)
+        if command == "reflow":
+            return reflow(cfg, dry_run, params["path"], out=out)
         if command == "unpack-fb2zip":
             return unpack_fb2zip(cfg, dry_run, params["path"], params["max_mb"], out=out, multi=params["multi"],
                                  out_dir=params["out"], delete_source=params["delete_source"],
@@ -10469,9 +10833,9 @@ API_HELP = {
     "POST /api/shelves": "{name} — создать полку",
     "POST /api/shelves/<id>/delete": "удалить полку (книги не трогаются)",
     "GET /api/jobs, GET /api/jobs/<id>": "фоновые задания: состояние, вывод плана, результат",
-    "POST /api/jobs": "{command: scan|migrate|fix-encoding|unpack-fb2zip|convert|dedup|dedup-folders|unzip-books|"
+    "POST /api/jobs": "{command: scan|migrate|fix-encoding|reflow|unpack-fb2zip|convert|dedup|dedup-folders|unzip-books|"
                       "author-variants, dry_run: true (по умолчанию), "
-                      "confirm: <id успешного dry-run с теми же параметрами> — обязателен для боевого запуска fix-encoding/unpack-fb2zip/"
+                      "confirm: <id успешного dry-run с теми же параметрами> — обязателен для боевого запуска fix-encoding/reflow/unpack-fb2zip/"
                       "convert/dedup/dedup-folders/unzip-books/author-variants/enrich-epub, "
                       "параметры режима: path, only (для convert — fb2 и источники), workers, max_mb, multi, out, ignore_md5 (unpack-fb2zip), to, overwrite, skip_newer, exclude, "
                       "author, title_mode, toc, "
@@ -11868,7 +12232,7 @@ def serve(cfg: dict[str, Any], dry_run: bool = False) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Лёгкая веб-библиотека книг: каталог в SQLite и интерфейс в браузере.")
     parser.add_argument("command", nargs="?", choices=("serve", "scan", *FILE_CHANGING, *CLI_COMMANDS), default="serve",
-                        help="serve (по умолчанию), scan, fix-encoding, unpack-fb2zip, convert, reconvert-fb2, dedup, dedup-folders, "
+                        help="serve (по умолчанию), scan, fix-encoding, reflow, unpack-fb2zip, convert, reconvert-fb2, dedup, dedup-folders, "
                              "unzip-books, unpack-collections, merge-authors, sort-underscore, author-variants, "
                              "misplaced, check-folders (только отчёт), fix-misplaced, merge-folder (--from A --to B), strip-suffix, "
                              "name-variants, windows-names, enrich-epub, move-books (--list ФАЙЛ) "
@@ -11876,7 +12240,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--reason", dest="reasons", action="append", default=[],
                         help="purge-quarantine: причина карантина, папка которой удаляется окончательно (можно повторять): "
                              + ", ".join(QUARANTINE_REASONS))
-    parser.add_argument("-p", "--path", help="fix-encoding/unpack-fb2zip/convert/strip-suffix/name-variants/windows-names/enrich-epub: каталог (по умолчанию каталог книг)")
+    parser.add_argument("-p", "--path", help="fix-encoding/reflow/unpack-fb2zip/convert/strip-suffix/name-variants/windows-names/enrich-epub: каталог (по умолчанию каталог книг)")
     parser.add_argument("--from", dest="from_folders", action="append", default=[],
                         help="merge-folder: папка верхнего уровня или папка внутри «_…» (например «_Сборники/Серия/Автор»), "
                              "которую склеить или переименовать (можно повторять)")
@@ -11960,7 +12324,7 @@ def main(argv: list[str] | None = None) -> int:
                 raw = {}
             elif command == "merge-folder":
                 raw = {"from": args.from_folders, "to": args.to, "non_books_to_quarantine": args.non_books_to_quarantine}
-            elif command in ("strip-suffix", "name-variants", "windows-names", "enrich-epub"):
+            elif command in ("strip-suffix", "name-variants", "windows-names", "enrich-epub", "reflow"):
                 raw = {"path": args.path}
             elif command == "purge-quarantine":
                 raw = {"reasons": args.reasons}

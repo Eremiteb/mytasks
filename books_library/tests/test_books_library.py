@@ -13,6 +13,7 @@ import sqlite3
 import struct
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 import urllib.error
@@ -533,6 +534,176 @@ def test_fix_encoding_only_fb2_skips_txt(txt_cfg: dict[str, Any]) -> None:
 
     assert "fixed" not in stats
     assert cp.read_bytes() == before
+
+
+# ---- reflow: жёсткие переносы → абзацы ----------------------------------------------------------
+
+def hard_wrapped_text(paragraphs: int = 8) -> str:
+    """Книга вида «14-ричард Блейд»: строки ~76 символов, абзац — отступ 5 пробелов, пустая строка между абзацами."""
+    blocks = []
+    for number in range(paragraphs):
+        words = f"Абзац {number}. " + "ветер гнал серые облака над старым лесом и кричала ночная птица где-то вдалеке " * 6
+        lines = textwrap.wrap(words.strip(), width=76)
+        lines[0] = "     " + lines[0]
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks) + "\n"
+
+
+def test_txt_is_hard_wrapped_on_wrapped_book_only() -> None:
+    assert bl.txt_is_hard_wrapped(hard_wrapped_text())
+    assert not bl.txt_is_hard_wrapped("\n".join(["Очень длинная строка абзаца " * 12] * 25))  # абзац в одну строку
+    assert not bl.txt_is_hard_wrapped("короткий текст\n")
+
+
+def test_txt_paragraphs_joins_lines_and_indent_starts_paragraph() -> None:
+    text = "     Первая строка\n  вторая строка этого абзаца\n     Новый абзац здесь\n"
+    assert bl.txt_paragraphs(text) == "Первая строка вторая строка этого абзаца\nНовый абзац здесь\n"
+
+
+def test_txt_paragraphs_hyphen_glue_and_scene_break() -> None:
+    text = "кое-\n  что сделать\n\n* * *\n\nТекст после разрыва\n"
+    assert bl.txt_paragraphs(text) == "кое-что сделать\n\n* * *\n\nТекст после разрыва\n"
+
+
+@pytest.fixture
+def reflow_cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    root = tmp_path / "reflow"
+    (root / "Автор").mkdir(parents=True)
+    (root / "Автор" / "Перенос.txt").write_text(hard_wrapped_text(), encoding="utf-8")
+    (root / "Автор" / "Абзацы.txt").write_text("\n".join(["Очень длинная строка абзаца " * 12] * 25) + "\n", encoding="utf-8")
+    monkeypatch.setattr(bl, "REPORTS_DIR", tmp_path / "reports")
+    return make_cfg(tmp_path, root)
+
+
+def test_reflow_dry_run_changes_nothing(reflow_cfg: dict[str, Any]) -> None:
+    path = Path(reflow_cfg["books_dir"]) / "Автор" / "Перенос.txt"
+    before = path.read_bytes()
+
+    stats = bl.reflow(reflow_cfg, dry_run=True)
+
+    assert stats["reflowed"] == 1
+    assert path.read_bytes() == before
+    assert not (Path(reflow_cfg["quarantine_dir"]) / "edited").exists()
+
+
+def test_reflow_rewrites_txt_and_keeps_source_in_edited(reflow_cfg: dict[str, Any]) -> None:
+    path = Path(reflow_cfg["books_dir"]) / "Автор" / "Перенос.txt"
+    source = path.read_bytes()
+
+    stats = bl.reflow(reflow_cfg)
+
+    assert stats["reflowed"] == 1
+    assert stats["skip-not-wrapped"] == 1  # Абзацы.txt уже в одну строку на абзац
+    new = path.read_text(encoding="utf-8")
+    assert new == bl.txt_paragraphs(source.decode("utf-8"))
+    paragraphs = [line for line in new.splitlines() if line]
+    assert len(paragraphs) == 8
+    assert all(len(line) > 100 for line in paragraphs)
+    assert (Path(reflow_cfg["quarantine_dir"]) / "edited" / "Автор" / "Перенос.txt").read_bytes() == source
+
+
+def test_reflow_second_run_finds_nothing(reflow_cfg: dict[str, Any]) -> None:
+    bl.reflow(reflow_cfg)
+
+    stats = bl.reflow(reflow_cfg)
+
+    assert "reflowed" not in stats
+    assert stats["skip-not-wrapped"] == 2
+
+
+def test_reflow_epub_pre_becomes_paragraphs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    book = tmp_path / "epub" / "Автор" / "Книга.epub"
+    make_note_epub(book, f"<pre>{hard_wrapped_text()}</pre>")
+    monkeypatch.setattr(bl, "REPORTS_DIR", tmp_path / "reports")
+    cfg = make_cfg(tmp_path, tmp_path / "epub")
+    source = book.read_bytes()
+
+    stats = bl.reflow(cfg)
+
+    assert stats["reflowed"] == 1
+    with zipfile.ZipFile(book) as archive:
+        chapter = archive.read("OEBPS/ch1.xhtml").decode("utf-8")
+    assert "<pre" not in chapter
+    assert chapter.count("<p>") == 8
+    assert (tmp_path / "quarantine" / "edited" / "Автор" / "Книга.epub").read_bytes() == source
+
+
+def test_xhtml_reflow_merges_continuation_paragraphs() -> None:
+    group = (
+        "<p>Он долго смотрел на дорогу, которая уходила в тёмный лес и терялась там</p>"
+        "<p>которой не было видно конца, только туман и редкие огни вдалеке</p>"
+        "<p>и ночная птица кричала где-то за рекой, пока не стемнело совсем.</p>"
+    )
+    body = group * 10
+
+    new = bl.xhtml_reflow(body)
+
+    assert new.count("<p>") == 10
+    assert bl.reflow_markup_words(new) == bl.reflow_markup_words(body)
+
+
+def test_xhtml_reflow_leaves_normal_paragraphs_alone() -> None:
+    body = ("<p>" + "Обычный длинный абзац книги, каждая строка которого идёт в одну строку. " * 3 + "</p>") * 25
+    assert bl.xhtml_reflow(body) == body
+
+
+# Строки жёстко перенесённого текста; первая строка абзаца — с отступом (как в epub Муркока), [] — пустой <p>.
+INDENT_PARAS: list[list[str]] = [
+    ["Угольно-черное пространство кое-где украшено  россыпью  светящихся",
+     "пылинок. Это звезды. Они -- словно в испуге перед безбрежностью космоса --",
+     "сбились в сообщества, именуемые галактиками."],
+    ["Но океан мрака…"],
+    [],
+    ["Он долго смотрел на дорогу, которая уходила в тёмный лес и терялась там, где кое-",
+     "что было видно только по редким огням в окнах далёких домов за рекой,",
+     "и ночная птица кричала где-то за водой, пока окончательно не стемнело."],
+    ["Капитан молча стоял у штурвала и смотрел на звёзды, которых раньше не видел",
+     "ни в одном из прежних рейсов, и никто из команды не решался нарушить тишину",
+     "на мостике, пока корабль медленно входил в узкий канал между скалами."],
+    ["Корабль шёл медленно, почти не набирая хода, потому что навигатор боялся",
+     "пропустить поворот, о котором предупреждали в последней радиограмме с базы",
+     "и поэтому каждые полчаса проверял карту и сверял курс с показаниями приборов."],
+    ["Утром туман рассеялся, и вдалеке показалась первая гряда тёмных холмов,",
+     "покрытых серым мхом, из-за которого казалось, что вся планета дышит холодом",
+     "и каждый, кто выходил на палубу, невольно поднимал воротник и молчал."],
+    ["Последние дни пути прошли почти без происшествий, если не считать поломки",
+     "маленького генератора в трюме, которую инженер устранил за одну ночь без",
+     "помощи со стороны, и вся команда считала это хорошим предзнаменованием."],
+    ["Когда корабль наконец пристал к причалу, на берегу уже ждала толпа людей,",
+     "среди которых были родственники экипажа, журналисты и несколько чиновников",
+     "из столичного управления, приехавших проверить отчёт о рейсе."],
+    ["Через неделю после возвращения капитан написал короткое письмо в редакцию,",
+     "в котором просил не публиковать фотографии звёздного неба без подписи",
+     "и не называть имён, пока расследование не будет завершено полностью."],
+]
+
+
+def test_xhtml_reflow_indent_mode_joins_wrapped_lines() -> None:
+    body = "".join("<p></p>" if not lines else "".join(
+        f"<p>{'     ' if index == 0 else ''}{line}</p>" for index, line in enumerate(lines))
+        for lines in INDENT_PARAS)
+    assert bl.xhtml_is_hard_wrapped(body)
+
+    new = bl.xhtml_reflow(body)
+
+    paragraphs = re.findall(r"<p>(.*?)</p>", new)
+    assert len(paragraphs) == 9
+    assert paragraphs[0] == ("Угольно-черное пространство кое-где украшено россыпью светящихся пылинок. Это звезды. "
+                             "Они -- словно в испуге перед безбрежностью космоса -- сбились в сообщества, "
+                             "именуемые галактиками.")
+    assert paragraphs[1] == "Но океан мрака…"
+    assert paragraphs[2].startswith("Он долго смотрел на дорогу")
+    assert "где кое-что было видно только по редким огням" in paragraphs[2]
+    assert "<p></p>" not in new
+    assert not re.search(r"<p>\s|  |\u00a0", new)
+    assert bl.reflow_markup_words(new) == bl.reflow_markup_words(body)
+
+
+def test_reflow_break_indent_dash_and_hyphen() -> None:
+    assert bl._reflow_break("первая строка<br/>   вторая строка<br/>— реплика") == (
+        "первая строка</p><p>   вторая строка</p><p>— реплика")
+    assert bl._reflow_break("кое-<br/>что") == "кое-что"
+    assert bl._reflow_break("первая<br/>вторая") == "первая вторая"
 
 
 # ---- каталог обработки ----------------------------------------------------------------------
