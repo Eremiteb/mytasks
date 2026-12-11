@@ -454,14 +454,18 @@ def write_report(report_dir: Path, payload: dict[str, object], started: datetime
     """Атомарная запись JSON-отчёта: временный файл в том же каталоге и os.replace."""
     report_dir.mkdir(parents=True, exist_ok=True)
     target = report_dir / f"music_dedup-{started.strftime('%Y-%m-%d-%H-%M-%S')}.json"
-    tmp = tempfile.NamedTemporaryFile(
+    with tempfile.NamedTemporaryFile(
         "w", encoding="utf-8", dir=report_dir, prefix=".music_dedup-", suffix=".tmp", delete=False
-    )
-    tmp_path = Path(tmp.name)
-    try:
-        with tmp:
+    ) as tmp:
+        tmp_path = Path(tmp.name)
+        try:
             json.dump(payload, tmp, ensure_ascii=False, indent=2)
             tmp.write("\n")
+        except Exception:
+            tmp.close()
+            tmp_path.unlink(missing_ok=True)
+            raise
+    try:
         os.replace(tmp_path, target)
     except Exception:
         tmp_path.unlink(missing_ok=True)
