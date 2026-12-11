@@ -781,7 +781,8 @@ llamactl -n update --bench && llamactl update --bench
 1. Активирует виртуальное окружение (`venv`) в папке `music_downloader/`, если оно существует.
 2. Запускает `music_downloader.py` и сохраняет его код выхода.
 3. Деактивирует venv; при коде выхода загрузчика `0` запускает `split_by_dash.sh`, если он найден; при коде 2 (остановка по лимиту места или ошибка настроек) сортировщик тоже запускается, в лог — WARN `downloader_stopped`.
-4. Логирует результат и возвращает код выхода загрузчика.
+4. После сортировщика (при коде `0` или `2`) запускает `music_dedup.py` — поиск дубликатов MP3 по звуку с переносом копий в карантин (настройки `MUSIC_DEDUP_ROOT`/`MUSIC_DEDUP_QUARANTINE`; подробно — в `music_downloader/README.md`); ошибка пишется как WARN `dedup_failed` и код обёртки не меняет.
+5. Логирует результат и возвращает код выхода загрузчика.
 
 **Настройки обёртки (conf/music_downloader.conf, образец `conf/music_downloader.conf.example`):** `PYTHON_BIN` (python3), `VENV_PATH` (по умолчанию `music_downloader/venv`), `CRON_LOG` (по умолчанию `logs/cron_execution.log`). Настройки самого загрузчика — `music_downloader/music_downloader.json`.
 

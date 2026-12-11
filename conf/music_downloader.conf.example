@@ -11,3 +11,9 @@ VENV_PATH="@MYTASKS_DIR@/music_downloader/venv"
 
 # Файл, куда пишется вывод загрузчика и сортировщика (stdout/stderr) при запуске обёрткой.
 CRON_LOG="@MYTASKS_DIR@/logs/cron_execution.log"
+
+# Поиск дубликатов MP3 по всей библиотеке после сортировщика (music_downloader/music_dedup.py):
+# одинаковая звуковая часть (теги и имя не важны). Лишние копии переносятся в карантин
+# MUSIC_DEDUP_QUARANTINE/duplicate/<путь в библиотеке>, не удаляются. Пусто — шаг выключен.
+MUSIC_DEDUP_ROOT="/mnt/copy/Music"
+MUSIC_DEDUP_QUARANTINE="/mnt/copy/Music-removed"

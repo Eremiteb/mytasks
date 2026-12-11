@@ -95,9 +95,22 @@
 - Рекордер и драйвер подключают друг друга по пути, драйвер — лениво (иначе цикл). Лог — суточный (`DailyJSONLHandler`).
 - Тесты — `music_downloader/tests/test_beufm_recorder.py` (синтетика, без сети); `beufm_recorder.py --dry-run`; служба — задание `health` (`beufm-recorder`, 20 мин).
 
+## Поиск дубликатов в библиотеке (`music_dedup.py`)
+
+- Запуск: обёртка `music_downloader.sh` после `split_by_dash.sh` при коде загрузчика `0` или `2`. Выключается пустыми `MUSIC_DEDUP_ROOT`/`MUSIC_DEDUP_QUARANTINE`; падение не меняет код обёртки (событие `dedup_failed`).
+- Дубликат = одинаковый SHA-256 звуковой части MP3. ID3v2 (в т.ч. несколько подряд и с футером), ID3v1, APEv2 и Lyrics3v2 в расчёт не входят; имя файла не важно. Похожие записи (другой битрейт, ремастер) не ищутся.
+- Кэш хешей `state/music_dedup_cache.sqlite` по (size, mtime_ns): первый проход по 21 тыс. файлов / 129 ГБ — 26 мин (~85 МиБ/с), далее секунды (замер 2026-12-12).
+- Выбор оставляемого: не в `_cloud` → папка исполнителя совпадает с TPE1 (NFKC+casefold+isalnum, вхождение) → больше тегов (TPE1, TIT2, TALB, TRCK, год, APIC) → меньше «_» в имени → старше mtime → короче путь.
+- Копии в разных альбомах (исполнитель/альбом/файл у обеих, альбомы разные) не переносятся — сборники «The Best» и переиздания разных лет; в отчёте `kept_in_albums`.
+- Лишние копии переносятся в карантин `MUSIC_DEDUP_QUARANTINE/duplicate/<путь в библиотеке>` (коллизия — «имя (N).mp3»), не удаляются. Перед переносом сверка size/mtime и наличия оставляемого; опустевшие папки удаляются.
+- Отчёт `state/music_dedup-<дата>.json` пишется только при переносах или ошибках (группы, где копии лишь в разных альбомах, отчёт не создают — иначе он появлялся бы каждую ночь). Файлы без звука (только теги) попадают в `errors` и не трогаются.
+- Dry-run: `music_downloader/venv/bin/python music_downloader/music_dedup.py --root /mnt/copy/Music --quarantine /mnt/copy/Music-removed --dry-run` или `./music_downloader.sh --dry-run`.
+- Первый dry-run 2026-12-12: 225 групп, к переносу 258 файлов (1,8 ГиБ), 4 копии в альбомах оставлены; найдено и удалено 9 файлов без звука (~1,3 КБ, только теги).
+- Тесты: `music_downloader/tests/test_music_dedup.py`. Модуль регистрируется в `sys.modules` до `exec_module` — иначе `@dataclass` с `from __future__ import annotations` падает на Python 3.14.
+
 ## Обёртка, логи, тесты
 
-- `music_downloader.sh`: venv из `music_downloader/venv` (если есть), `music_downloader.py`, деактивация venv, `split_by_dash.sh` только при коде `0`; путь сортировщика — отдельная настройка.
+- `music_downloader.sh`: venv из `music_downloader/venv` (если есть), `music_downloader.py`, деактивация venv, `split_by_dash.sh` при коде `0` или `2`, затем `music_dedup.py` (см. выше); путь сортировщика — отдельная настройка.
 - Ошибки драйверов и треков логируются, код может быть `0`; отсутствие JSON тоже даёт `0` без загрузки.
 - Логи: `logs/music_downloader_engine-<timestamp>.jsonl` (движок), `logs/music_downloader-<timestamp>.jsonl` (обёртка).
 - `tests/test_music_downloader.py` грузит `music_downloader/music_downloader.py` через `spec_from_file_location` (иначе Zed принимает каталог за namespace-пакет). Перед Python-тестами — requirements.

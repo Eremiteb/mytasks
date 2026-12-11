@@ -19,6 +19,8 @@ LOG_TEMPLATE_FILE="${SCRIPT_DIR}/conf/log_template.conf"
 CRON_LOG="${LOG_DIR}/cron_execution.log"
 PYTHON_BIN="python3"
 CONFIG_FILE="${SCRIPT_DIR}/conf/${SCRIPT_BASE}.conf"
+MUSIC_DEDUP_ROOT=""
+MUSIC_DEDUP_QUARANTINE=""
 mkdir -p "${LOG_DIR}"
 
 if [[ -r "${LOG_TEMPLATE_FILE}" ]]; then
@@ -104,7 +106,7 @@ for arg in "$@"; do
         -n|--dry-run) DRY_RUN=1 ;;
         -h|--help)
             echo "Использование: ${SCRIPT_NAME} [-n|--dry-run]"
-            echo "  -n, --dry-run  только показать план: загрузчик не запускается, сортировщик выполняется с --dry-run"
+            echo "  -n, --dry-run  только показать план: загрузчик не запускается, сортировщик и поиск дубликатов выполняются с --dry-run"
             exit 0
             ;;
         *)
@@ -170,6 +172,35 @@ if [[ ${PYTHON_EXIT_CODE} -eq 0 || ${PYTHON_EXIT_CODE} -eq 2 ]]; then
         fi
     else
         log_json "ERROR" "split_missing" "Сортировщик не найден" "${SPLIT_SCRIPT}"
+    fi
+
+    # Поиск дубликатов по всей библиотеке. Код выхода обёртки не меняется.
+    if [[ -z "${MUSIC_DEDUP_ROOT}" || -z "${MUSIC_DEDUP_QUARANTINE}" ]]; then
+        log_json "INFO" "dedup_disabled" "Поиск дубликатов выключен (MUSIC_DEDUP_ROOT/MUSIC_DEDUP_QUARANTINE не заданы)"
+    else
+        DEDUP_SCRIPT="${PROJECT_PATH}/music_dedup.py"
+        if [[ -x "${VENV_PATH}/bin/python" ]]; then
+            DEDUP_PY="${VENV_PATH}/bin/python"
+        else
+            DEDUP_PY="${PYTHON_BIN}"
+        fi
+        if [[ ! -f "${DEDUP_SCRIPT}" ]]; then
+            log_json "ERROR" "dedup_missing" "Скрипт поиска дубликатов не найден" "${DEDUP_SCRIPT}"
+        else
+            log_json "INFO" "dedup_start" "Поиск дубликатов в библиотеке" "${MUSIC_DEDUP_ROOT}"
+            DEDUP_CMD=("${DEDUP_PY}" "${DEDUP_SCRIPT}" --root "${MUSIC_DEDUP_ROOT}" --quarantine "${MUSIC_DEDUP_QUARANTINE}")
+            DEDUP_RC=0
+            if [[ "${DRY_RUN}" -eq 1 ]]; then
+                echo "[dry-run] будет: поиск дубликатов (ниже — его план)"
+                DEDUP_CMD+=(--dry-run)
+                "${DEDUP_CMD[@]}" || DEDUP_RC=$?
+            else
+                "${DEDUP_CMD[@]}" >> "${CRON_LOG}" 2>&1 || DEDUP_RC=$?
+            fi
+            if [[ ${DEDUP_RC} -ne 0 ]]; then
+                log_json "WARN" "dedup_failed" "Поиск дубликатов завершился с ошибкой" "rc=${DEDUP_RC}"
+            fi
+        fi
     fi
 fi
 

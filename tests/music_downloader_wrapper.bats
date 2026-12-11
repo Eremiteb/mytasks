@@ -102,3 +102,98 @@ EOF2
   run json_escape 'plain text'
   [ "$output" = 'plain text' ]
 }
+
+write_dedup_conf() {
+  mkdir -p "$TMP_DIR/conf"
+  printf 'MUSIC_DEDUP_ROOT="%s"\nMUSIC_DEDUP_QUARANTINE="%s"\n' "$1" "$2" > "$TMP_DIR/conf/music_downloader.conf"
+}
+
+write_downloader_stub() {
+  cat > "$TMP_DIR/music_downloader/music_downloader.py" <<EOF
+import sys
+sys.exit($1)
+EOF
+}
+
+# Заглушка music_dedup.py: пишет свои аргументы (по одному на строку) и завершается с кодом $1
+write_dedup_stub() {
+  cat > "$TMP_DIR/music_downloader/music_dedup.py" <<EOF
+import pathlib
+import sys
+pathlib.Path(__file__).with_name("dedup_args").write_text("\n".join(sys.argv[1:]) + "\n")
+sys.exit($1)
+EOF
+}
+
+@test "dedup runs after successful downloader with --root and --quarantine (paths with spaces)" {
+  write_dedup_conf "$TMP_DIR/My Music" "$TMP_DIR/Music removed"
+  write_downloader_stub 0
+  write_dedup_stub 0
+
+  run bash "$TMP_DIR/music_downloader.sh"
+
+  [ "$status" -eq 0 ]
+  [ -f "$TMP_DIR/music_downloader/dedup_args" ]
+  grep -Fxq -- "--root" "$TMP_DIR/music_downloader/dedup_args"
+  grep -Fxq -- "$TMP_DIR/My Music" "$TMP_DIR/music_downloader/dedup_args"
+  grep -Fxq -- "--quarantine" "$TMP_DIR/music_downloader/dedup_args"
+  grep -Fxq -- "$TMP_DIR/Music removed" "$TMP_DIR/music_downloader/dedup_args"
+}
+
+@test "dedup also runs after downloader exit code 2 (limit stop)" {
+  write_dedup_conf "$TMP_DIR/My Music" "$TMP_DIR/Music removed"
+  write_downloader_stub 2
+  write_dedup_stub 0
+
+  run bash "$TMP_DIR/music_downloader.sh"
+
+  [ "$status" -eq 2 ]
+  [ -f "$TMP_DIR/music_downloader/dedup_args" ]
+}
+
+@test "dedup does not run after downloader failure (exit code 1)" {
+  write_dedup_conf "$TMP_DIR/My Music" "$TMP_DIR/Music removed"
+  write_downloader_stub 1
+  write_dedup_stub 0
+
+  run bash "$TMP_DIR/music_downloader.sh"
+
+  [ "$status" -eq 1 ]
+  [ ! -e "$TMP_DIR/music_downloader/dedup_args" ]
+}
+
+@test "dry-run passes --dry-run to dedup" {
+  write_dedup_conf "$TMP_DIR/My Music" "$TMP_DIR/Music removed"
+  write_downloader_stub 0
+  write_dedup_stub 0
+
+  run bash "$TMP_DIR/music_downloader.sh" --dry-run
+
+  [ "$status" -eq 0 ]
+  grep -Fxq -- "--dry-run" "$TMP_DIR/music_downloader/dedup_args"
+  [[ "$output" == *"[dry-run] будет: поиск дубликатов"* ]]
+}
+
+@test "empty dedup variables disable dedup" {
+  write_dedup_conf "" ""
+  write_downloader_stub 0
+  write_dedup_stub 0
+
+  run bash "$TMP_DIR/music_downloader.sh"
+
+  [ "$status" -eq 0 ]
+  [ ! -e "$TMP_DIR/music_downloader/dedup_args" ]
+  grep -q '"event":"dedup_disabled"' "$TMP_DIR"/logs/*.jsonl
+}
+
+@test "dedup failure (exit 1 of stub) does not change wrapper exit code" {
+  write_dedup_conf "$TMP_DIR/My Music" "$TMP_DIR/Music removed"
+  write_downloader_stub 0
+  write_dedup_stub 1
+
+  run bash "$TMP_DIR/music_downloader.sh"
+
+  [ "$status" -eq 0 ]
+  [ -e "$TMP_DIR/music_downloader/dedup_args" ]
+  grep -q '"event":"dedup_failed"' "$TMP_DIR"/logs/*.jsonl
+}
