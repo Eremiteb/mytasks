@@ -722,7 +722,7 @@ Root-шаги (установка пресета, откат пресета, з�
 ```sh
 llamactl                         # интерактивное меню
 llamactl status
-llamactl load qwen3.6-35b-a3b
+llamactl load qwen4-35b-a3b
 llamactl free-vram
 llamactl -n preset set deepseek-v4-pro-qwen3.5-9b ctx-size 49152   # сначала план
 llamactl preset set deepseek-v4-pro-qwen3.5-9b ctx-size 49152
@@ -740,7 +740,7 @@ llamactl -n update --bench && llamactl update --bench
 
 - запрос с моделью `auto` (или без `model`) уходит в `qwen3.5-9b-kazakh`, если
   последнее сообщение пользователя написано по-казахски (казахских букв
-  ә ғ қ ң ө ұ ү һ і не меньше 3 % кириллицы), иначе — в `qwen3.6-35b-a3b`;
+  ә ғ қ ң ө ұ ү һ і не меньше 3 % кириллицы), иначе — в `qwen4-35b-a3b`;
 - явно выбранная модель не меняется, прочие запросы передаются как есть;
   `auto` в других запросах (`?model=auto`, загрузка модели) означает модель по умолчанию.
 

@@ -14,7 +14,7 @@ assert SPEC and SPEC.loader
 lr = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(lr)
 
-KK, DEF = "qwen3.5-9b-kazakh", "qwen3.6-35b-a3b"
+KK, DEF = "qwen3.5-9b-kazakh", "qwen4-35b-a3b"
 
 
 class LanguageTest(unittest.TestCase):
