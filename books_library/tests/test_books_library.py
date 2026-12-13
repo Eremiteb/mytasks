@@ -2156,24 +2156,64 @@ def test_variant_target_ignores_prefix_short_forms() -> None:
     assert bl.variant_target("Фрай Макс", "Фрай Максим", files, words) == ("Фрай Максим", "Фрай Макс")
 
 
-def test_move_variant_decisions_keeps_merged_pair_on_rename() -> None:
+def _variants_db(rows: list[tuple[str, str, str, str, str]]) -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     conn.execute("CREATE TABLE author_variants(a TEXT NOT NULL, b TEXT NOT NULL, tier TEXT NOT NULL, "
                  "status TEXT NOT NULL DEFAULT 'pending', target TEXT NOT NULL DEFAULT '', updated REAL NOT NULL, "
                  "PRIMARY KEY(a, b)) WITHOUT ROWID")
     conn.executemany("INSERT INTO author_variants(a, b, tier, status, target, updated) VALUES (?,?,?,?,?,?)",
-                     [("Грим Братя", "Гримм Братья", "common", "merged", "Грим Братя", 0),
-                      ("Грим Братя", "Гримм, братья", "common", "merged", "Грим Братя", 0),
-                      ("А Б", "В Г", "manual", "pending", "", 0)])
+                     [(a, b, tier, status, target, 0) for a, b, tier, status, target in rows])
+    return conn
+
+
+def _variant_rows(conn: sqlite3.Connection) -> set[tuple[str, str, str, str]]:
+    return {(r["a"], r["b"], r["status"], r["target"]) for r in conn.execute("SELECT * FROM author_variants")}
+
+
+def test_move_variant_decisions_records_rename_as_merged() -> None:
+    conn = _variants_db([("Грим Братя", "Гримм Братья", "common", "merged", "Грим Братя"),
+                         ("Грим Братя", "Гримм, братья", "common", "merged", "Грим Братя"),
+                         ("А Б", "В Г", "manual", "pending", "")])
     assert bl.move_variant_decisions(conn, {"Грим Братя": "Гримм Братья"}) == 1
-    rows = {(r["a"], r["b"], r["status"], r["target"]) for r in conn.execute("SELECT * FROM author_variants")}
-    assert rows == {("Грим Братя", "Гримм Братья", "merged", "Гримм Братья"),
-                    ("Гримм Братья", "Гримм, братья", "merged", "Гримм Братья"),
-                    ("А Б", "В Г", "pending", "")}
+    assert _variant_rows(conn) == {("Грим Братя", "Гримм Братья", "merged", "Гримм Братья"),
+                                   ("Гримм Братья", "Гримм, братья", "merged", "Гримм Братья"),
+                                   ("А Б", "В Г", "pending", "")}
     assert bl.move_variant_decisions(conn, {"А Б": "В Г"}) == 0
-    assert conn.execute("SELECT COUNT(*) FROM author_variants WHERE a='А Б' OR b='А Б'").fetchone()[0] == 0
+    assert ("А Б", "В Г", "merged", "В Г") in _variant_rows(conn)
     conn.close()
+
+
+def test_move_variant_decisions_rename_without_pair_adds_merged() -> None:
+    conn = _variants_db([])
+    assert bl.move_variant_decisions(conn, {"Старое Имя": "Новое Имя"}) == 0
+    assert _variant_rows(conn) == {("Новое Имя", "Старое Имя", "merged", "Новое Имя")}
+    conn.close()
+
+
+def test_follow_merges() -> None:
+    exported = [
+        {"a": "Грим Братя", "b": "Гримм Братья", "status": "merged", "target": "Гримм Братья"},
+        {"a": "Гримм Братья", "b": "Гримм, братья", "status": "merged", "target": "Гримм Братья"},
+        {"a": "X Один", "b": "Y Два", "status": "merged", "target": "Y Два"},
+        {"a": "Y Два", "b": "Z Три", "status": "merged", "target": "Z Три"},
+        {"a": "Ко Иван", "b": "Ко, Автор", "status": "merged", "target": "Ко Иван"},
+        {"a": "Автор Пётр", "b": "Ко, Автор", "status": "merged", "target": "Автор Пётр"},
+    ]
+    kept = [
+        {"a": "Грим Братя", "b": "Гримм, братья", "status": "merged", "target": "Грим Братя"},
+        {"a": "Q Ноль", "b": "X Один", "status": "different", "target": ""},
+        {"a": "Ко, Автор", "b": "Ко Ивана", "status": "different", "target": ""},
+        {"a": "X Один", "b": "Z Три", "status": "merged", "target": "X Один"},
+        {"a": "М Один", "b": "Ко Иван2", "status": "merged", "target": "Ко, Автор"},
+    ]
+    assert bl.follow_merges(kept, exported) == [
+        {"a": "Грим Братя", "b": "Гримм, братья", "status": "merged", "target": "Гримм Братья"},
+        {"a": "Q Ноль", "b": "X Один", "status": "different", "target": ""},
+        {"a": "Ко, Автор", "b": "Ко Ивана", "status": "different", "target": ""},
+        {"a": "X Один", "b": "Z Три", "status": "merged", "target": "Z Три"},
+        {"a": "М Один", "b": "Ко Иван2", "status": "merged", "target": "Ко, Автор"},
+    ]
 
 
 def test_periodical_rules_and_table_validation(tmp_path: Path) -> None:

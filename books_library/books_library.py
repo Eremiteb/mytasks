@@ -1200,22 +1200,25 @@ def folder_renames(plan: ScanPlan, known: dict[str, tuple[int, float]]) -> dict[
 
 def move_variant_decisions(conn: sqlite3.Connection, folders: dict[str, str]) -> int:
     """Решения по вариантам авторов (author_variants, по именам папок) переходят на новое имя папки.
-    Решённая пара не теряется из-за pending-пары с тем же именем. Склеенная пара (old, new) после переименования
-    old→new остаётся с целью new: решение переживает пересоздание БД. Пара папки с самой собой (pending) удаляется."""
+    Решённая пара не теряется из-за pending-пары с тем же именем. Само переименование old→new — решение merged
+    с целью new (пара (old, new) создаётся или обновляется): решение переживает пересоздание БД, а export-decisions
+    по нему переносит записи прежнего файла на новое имя."""
     moved = 0
     for old, new in folders.items():
         conn.execute("UPDATE author_variants SET target=? WHERE target=?", (new, old))
         for row in conn.execute("SELECT * FROM author_variants WHERE a=? OR b=?", (old, old)).fetchall():
             a, b = sorted(new if name == old else name for name in (row["a"], row["b"]))
-            if a == b and row["status"] == "merged":
-                continue  # решение «склеено» сохраняется: цель уже new
-            conn.execute("DELETE FROM author_variants WHERE a=? AND b=?", (row["a"], row["b"]))
             if a == b:
-                continue
+                continue  # пара папки с самой собой не сохраняется
+            conn.execute("DELETE FROM author_variants WHERE a=? AND b=?", (row["a"], row["b"]))
             conn.execute("DELETE FROM author_variants WHERE a=? AND b=? AND status='pending'", (a, b))
             conn.execute("INSERT OR IGNORE INTO author_variants(a, b, tier, status, target, updated) VALUES (?,?,?,?,?,?)",
                          (a, b, row["tier"], row["status"], row["target"], time.time()))
             moved += 1
+        lo, hi = sorted((old, new))
+        conn.execute("INSERT INTO author_variants(a, b, tier, status, target, updated) VALUES (?,?,?,?,?,?) "
+                     "ON CONFLICT(a, b) DO UPDATE SET status='merged', target=excluded.target, updated=excluded.updated",
+                     (lo, hi, "manual", "merged", new, time.time()))
     return moved
 
 
@@ -1787,11 +1790,35 @@ def keep_missing(previous: list[dict[str, Any]], exported: list[dict[str, Any]],
     return [item for item in previous if identity(item) not in current]
 
 
+def follow_merges(kept: list[dict[str, str]], exported: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Записи прежнего файла (kept) сохраняют свои имена a, b — это исторические написания, которые могут вернуться
+    при пересборке из бэкапа; цель (target) переводится на текущую папку по склейкам выгрузки: папка-источник пары
+    merged (не target) ушла в target, цепочка проходится до конца (защита от цикла). Источник с несколькими целями
+    (соавторская папка) не переводится."""
+    targets: dict[str, set[str]] = {}
+    for item in exported:
+        if item["status"] != "merged" or item["target"] not in (item["a"], item["b"]):
+            continue
+        source = item["b"] if item["target"] == item["a"] else item["a"]
+        targets.setdefault(source, set()).add(item["target"])
+    moved_to = {source: next(iter(found)) for source, found in targets.items() if len(found) == 1}
+
+    def resolve(name: str) -> str:
+        seen = {name}
+        while name in moved_to and moved_to[name] not in seen:
+            name = moved_to[name]
+            seen.add(name)
+        return name
+
+    return [{**item, "target": resolve(item["target"])} if item.get("target") else item for item in kept]
+
+
 def export_decisions(cfg: dict[str, Any], dry_run: bool = False, out: Callable[[str], None] = print) -> dict[str, int]:
     """Выгрузка решений, только чтение базы (без scan_lock): author_variants с решениями different/merged —
     books_library/decisions/author_variants.json (в репозиторий); отметки, полки, правки метаданных и решённые
     группы дублей — personal.json в decisions_dir (вне репозитория, файл 0600, каталог 0700). Ключ книги — по
-    book_identity; путь сохраняется для справки. Записи прежнего файла, которых сейчас нет в базе, сохраняются."""
+    book_identity; путь сохраняется для справки. Записи прежнего файла, которых сейчас нет в базе, сохраняются.
+    Сохранённые записи переводятся на текущие имена папок по склейкам (follow_merges)."""
     db_path = cfg["db_path"]
     if not Path(db_path).is_file():
         raise ConfigError(f"база не найдена: {db_path} (сначала scan)")
@@ -1826,7 +1853,7 @@ def export_decisions(cfg: dict[str, Any], dry_run: bool = False, out: Callable[[
 
     previous = load_personal(personal_path) if personal_path.is_file() else {name: [] for name in PERSONAL_LISTS}
     previous_variants = load_variants(PUBLIC_VARIANTS_PATH) if PUBLIC_VARIANTS_PATH.is_file() else []
-    variants += keep_missing(previous_variants, variants, lambda item: (item["a"], item["b"]))
+    variants += follow_merges(keep_missing(previous_variants, variants, lambda item: (item["a"], item["b"])), variants)
     variants.sort(key=lambda item: (item["a"], item["b"]))
     marks += [item for item in previous["marks"] if item.get("key") not in db_keys]
     overrides += [item for item in previous["meta_overrides"] if item.get("key") not in db_keys]
@@ -8747,7 +8774,7 @@ def spelling_score(name: str, other: str, words: Counter[str]) -> int:
     папках, опечатки «Грим», «Братя» — нет. Сравниваются слова на одинаковых позициях; краткая форма-префикс
     («Макс»/«Максим», «Ник»/«Николай») не считается — это другое имя, а не опечатка."""
     own, rival = author_words(name), author_words(other)
-    return sum(words[x] for x, y in zip(own, rival) if x != y and not is_short_form(x, y))
+    return sum(words[x] for x, y in zip(own, rival, strict=False) if x != y and not is_short_form(x, y))
 
 
 def variant_target(a: str, b: str, files: dict[str, int], words: Counter[str] | None = None) -> tuple[str, str]:
