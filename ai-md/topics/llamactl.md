@@ -4,7 +4,7 @@
 
 ## Управление llama.cpp
 
-- Локальный llama.cpp: роутер `llama-server.service` на `:8080` (пресеты `/etc/llama.cpp/models.ini`), FIM `llama-fim.service` на `:8012`, модели `/var/lib/llama.cpp/models`; независимо от Zed/VS Code.
+- Локальный llama.cpp: роутер `llama-server.service` на `:8881` (пресеты `/etc/llama.cpp/models.ini`), FIM `llama-fim.service` на `:8012`, модели `/var/lib/llama.cpp/models`; независимо от Zed/VS Code.
 - Ссылки `~/.local/bin/llamactl` и `~/.local/bin/llamactl-tray` (цели — `llamactl/llamactl.sh`, `llamactl/llamactl_tray.py`); трей — `~/.config/autostart/llamactl-tray.desktop`.
 - Любые действия с llama.cpp — через `llamactl` (сначала `-n`), не ручные `curl`/`systemctl`.
 - Root-шаги — только `sudo -A` root-хелпера `llamactl/llamactl-root.sh` (`ROOT_HELPER` в `conf/llamactl.conf`; `check_mytasks.sh` ставит его `root-file` в `/usr/local/lib/mytasks/llamactl-root`, root:root 0755): `install-preset`, `restore-preset`, `swap-install`; один запрос пароля на действие; эти вызовы логов не пишут (чтобы в `logs/` не было root-файлов).

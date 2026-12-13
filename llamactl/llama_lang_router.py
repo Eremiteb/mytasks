@@ -9,7 +9,7 @@
 
 Настройки — переменные окружения (значения по умолчанию в скобках):
   LANG_ROUTER_LISTEN         адрес:порт прокси (127.0.0.1:8081)
-  LANG_ROUTER_UPSTREAM       роутер llama.cpp (http://127.0.0.1:8080)
+  LANG_ROUTER_UPSTREAM       роутер llama.cpp (http://127.0.0.1:8881)
   LANG_ROUTER_KK_MODEL       модель для казахского (qwen3.5-9b-kazakh)
   LANG_ROUTER_DEFAULT_MODEL  модель для остального (qwen4-35b-a3b)
 """
@@ -248,7 +248,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> None:
     host, _, port = os.environ.get("LANG_ROUTER_LISTEN", "127.0.0.1:8081").rpartition(":")
-    Handler.upstream = urllib.parse.urlsplit(os.environ.get("LANG_ROUTER_UPSTREAM", "http://127.0.0.1:8080"))
+    Handler.upstream = urllib.parse.urlsplit(os.environ.get("LANG_ROUTER_UPSTREAM", "http://127.0.0.1:8881"))
     Handler.kk_model = os.environ.get("LANG_ROUTER_KK_MODEL", "qwen3.5-9b-kazakh")
     Handler.default_model = os.environ.get("LANG_ROUTER_DEFAULT_MODEL", "qwen4-35b-a3b")
     if Handler.upstream.hostname is None or Handler.upstream.port is None:

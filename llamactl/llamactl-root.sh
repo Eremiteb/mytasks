@@ -43,7 +43,7 @@ PRESET_FILE="/etc/llama.cpp/models.ini"
 LLAMA_PREFIX="/opt/llama.cpp"
 SERVER_UNIT="llama-server"
 FIM_UNIT="llama-fim"
-ROUTER_URL="http://127.0.0.1:8080"
+ROUTER_URL="http://127.0.0.1:8881"
 FIM_URL="http://127.0.0.1:8012"
 HEALTH_TIMEOUT_SECS="90"
 # Предел размера models.ini: пресеты — текст в десятки КБ

@@ -3,7 +3,7 @@
 # других приложений: статус, модели, сервисы, логи, пресеты, добавление
 # моделей с Hugging Face, замер скорости и обновление сборки llama.cpp.
 #
-# Работает с роутером llama-server (llama-server.service, :8080), FIM-сервером
+# Работает с роутером llama-server (llama-server.service, :8881), FIM-сервером
 # автодополнения (llama-fim.service, :8012) и пресетами /etc/llama.cpp/models.ini.
 # Root-шаги выполняются через `sudo -A` (графическое окно пароля), не больше
 # одного запроса пароля на действие: models.ini и замену сборки делает только
@@ -32,7 +32,7 @@ LOG_FILE="${LOG_DIR}/${SCRIPT_BASE}-${TIMESTAMP}.jsonl"
 LOG_TEMPLATE_FILE="${CONF_DIR}/log_template.conf"
 
 # Значения по умолчанию (переопределяются conf/llamactl.conf)
-ROUTER_URL="http://127.0.0.1:8080"
+ROUTER_URL="http://127.0.0.1:8881"
 FIM_URL="http://127.0.0.1:8012"
 SERVER_UNIT="llama-server"
 FIM_UNIT="llama-fim"

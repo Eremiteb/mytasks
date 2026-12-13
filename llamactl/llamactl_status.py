@@ -33,7 +33,7 @@ from pathlib import Path
 
 # Значения по умолчанию — как в llamactl.sh (переопределяются conf/llamactl.conf)
 DEFAULTS = {
-    "ROUTER_URL": "http://127.0.0.1:8080",
+    "ROUTER_URL": "http://127.0.0.1:8881",
     "FIM_URL": "http://127.0.0.1:8012",
     "SERVER_UNIT": "llama-server",
     "FIM_UNIT": "llama-fim",

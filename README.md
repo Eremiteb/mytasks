@@ -687,7 +687,7 @@ sudo ./hp_p1005_garuda.sh --all
 
 ### `llamactl.sh` и `llamactl_tray.py`
 
-Управление локальным llama.cpp независимо от редакторов (Zed, VS Code и т.п.): роутер `llama-server.service` (`:8080`, пресеты `/etc/llama.cpp/models.ini`), FIM-сервер автодополнения `llama-fim.service` (`:8012`), модели в `/var/lib/llama.cpp/models`.
+Управление локальным llama.cpp независимо от редакторов (Zed, VS Code и т.п.): роутер `llama-server.service` (`:8881`, пресеты `/etc/llama.cpp/models.ini`), FIM-сервер автодополнения `llama-fim.service` (`:8012`), модели в `/var/lib/llama.cpp/models`.
 
 **`llamactl/llamactl.sh`** — консольная утилита (ссылка `~/.local/bin/llamactl` ведёт на `llamactl/llamactl.sh`). Утилита вынесена в подкаталог `llamactl/` (вместе с `llamactl_tray.py` и `llamactl_status.py`); общие `conf/llamactl.conf`, `logs/` и `state/` остаются в корне репозитория, а каталог корня задаётся переменной `REPO_DIR` (каталог выше `llamactl/`). Без аргументов в терминале открывает интерактивное меню.
 
