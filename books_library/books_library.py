@@ -1200,12 +1200,15 @@ def folder_renames(plan: ScanPlan, known: dict[str, tuple[int, float]]) -> dict[
 
 def move_variant_decisions(conn: sqlite3.Connection, folders: dict[str, str]) -> int:
     """Решения по вариантам авторов (author_variants, по именам папок) переходят на новое имя папки.
-    Решённая пара не теряется из-за pending-пары с тем же именем; пара папки с самой собой больше не нужна."""
+    Решённая пара не теряется из-за pending-пары с тем же именем. Склеенная пара (old, new) после переименования
+    old→new остаётся с целью new: решение переживает пересоздание БД. Пара папки с самой собой (pending) удаляется."""
     moved = 0
     for old, new in folders.items():
         conn.execute("UPDATE author_variants SET target=? WHERE target=?", (new, old))
         for row in conn.execute("SELECT * FROM author_variants WHERE a=? OR b=?", (old, old)).fetchall():
             a, b = sorted(new if name == old else name for name in (row["a"], row["b"]))
+            if a == b and row["status"] == "merged":
+                continue  # решение «склеено» сохраняется: цель уже new
             conn.execute("DELETE FROM author_variants WHERE a=? AND b=?", (row["a"], row["b"]))
             if a == b:
                 continue
@@ -8604,13 +8607,18 @@ def folder_book_counts(conn: sqlite3.Connection) -> dict[str, int]:
     return counts
 
 
+def top_folder_names(root: Path) -> list[str]:
+    """Папки верхнего уровня каталога книг без служебных («_…», «.…»). Ошибка обхода не глотается."""
+    with os.scandir(root) as entries:
+        return sorted(e.name for e in entries if e.is_dir(follow_symlinks=False) and not e.name.startswith(("_", ".")))
+
+
 def variant_candidates(root: Path, db_path: str) -> list[dict[str, Any]]:
     """Пары папок верхнего уровня, которые могут быть одним автором: одинаковое второе слово по первым трём буквам и
     близкая фамилия (variant_norm, отношение ≥ 0.85). Пары, различающиеся только отчеством при равных первых двух
     словах, — дело merge-authors и сюда не попадают. tier: empty — в одной из папок нет файлов; common — у пары есть
     общее название книги; manual — иначе."""
-    with os.scandir(root) as entries:
-        names = sorted(e.name for e in entries if e.is_dir(follow_symlinks=False) and not e.name.startswith(("_", ".")))
+    names = top_folder_names(root)
     keys: dict[str, tuple[str, str]] = {}
     for name in names:
         words = name.split()
@@ -8728,11 +8736,28 @@ def same_person(a: str, b: str) -> bool:
     return True
 
 
-def variant_target(a: str, b: str, files: dict[str, int]) -> tuple[str, str]:
+def is_short_form(x: str, y: str) -> bool:
+    """Краткая форма имени: одно слово — префикс другого на два и более знака («Макс»/«Максим», «Ник»/«Николай»)."""
+    short, long = sorted((x, y), key=len)
+    return long.startswith(short) and len(long) - len(short) >= 2
+
+
+def spelling_score(name: str, other: str, words: Counter[str]) -> int:
+    """Сколько раз различающиеся слова имени встречаются в именах папок библиотеки: «Гримм», «Братья» — в других
+    папках, опечатки «Грим», «Братя» — нет. Сравниваются слова на одинаковых позициях; краткая форма-префикс
+    («Макс»/«Максим», «Ник»/«Николай») не считается — это другое имя, а не опечатка."""
+    own, rival = author_words(name), author_words(other)
+    return sum(words[x] for x, y in zip(own, rival) if x != y and not is_short_form(x, y))
+
+
+def variant_target(a: str, b: str, files: dict[str, int], words: Counter[str] | None = None) -> tuple[str, str]:
     """(источник, цель) для склейки: цель — сначала папка категории «ok» (folder_category, без инициалов), затем
-    с большим числом слов (полное ФИО), затем с большим числом файлов, затем по имени."""
+    с большим числом слов (полное ФИО), затем написание, чаще встречающееся в именах других папок (spelling_score),
+    затем с большим числом файлов, затем по имени. words — частоты слов по папкам верхнего уровня; None — пусто."""
+    counts = words if words is not None else Counter()
     target, source = sorted(
-        (a, b), key=lambda n: (folder_category(n) != "ok", -len(author_words(n)), -files[n], n))
+        (a, b), key=lambda n: (folder_category(n) != "ok", -len(author_words(n)),
+                               -spelling_score(n, b if n == a else a, counts), -files[n], n))
     return source, target
 
 
@@ -9023,6 +9048,7 @@ def author_variants(cfg: dict[str, Any], dry_run: bool = False, out: Callable[[s
     db_path = cfg["db_path"]
     run = NightRun(cfg, "author-variants", dry_run, None, out)
     candidates = variant_candidates(root, db_path)
+    words = Counter(w for name in top_folder_names(root) for w in author_words(name))
     statuses = variant_statuses(db_path)
     todo = [c for c in candidates if statuses.get((c["a"], c["b"]), "pending") == "pending"
             and (folders is None or c["a"] in folders or c["b"] in folders)]
@@ -9065,7 +9091,7 @@ def author_variants(cfg: dict[str, Any], dry_run: bool = False, out: Callable[[s
             if not dry_run:
                 set_variant(db_path, a, b, "merged", target)
             continue
-        source, target = variant_target(a, b, cand["files"])
+        source, target = variant_target(a, b, cand["files"], words)
         known = {row["path"] for row in books_under(db_path, source)}
         merge_folder(run, db_path, root, source, target, [target], known, taken, pending)
         gone.add(source)

@@ -20,6 +20,7 @@ import urllib.error
 import urllib.request
 import zipfile
 import zlib
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
@@ -2137,6 +2138,42 @@ def test_variant_target_prefers_folder_without_initials() -> None:
     more_files = {"Ж.Фармер Филип": 9, "Фармер Филип Жозе": 1}
     assert bl.variant_target("Ж.Фармер Филип", "Фармер Филип Жозе", more_files) == (
         "Ж.Фармер Филип", "Фармер Филип Жозе")
+
+
+def test_variant_target_prefers_spelling_used_in_other_folders() -> None:
+    files = {"Грим Братя": 136, "Гримм Братья": 30}
+    words = Counter(w for n in ["Гримм Вильгельм", "Гримм Я. K", "Гримм", "Вайнер Братья", "Гримм Братья", "Грим Братя"]
+                    for w in bl.author_words(n))
+    assert bl.variant_target("Грим Братя", "Гримм Братья", files, words) == ("Грим Братя", "Гримм Братья")
+    assert bl.variant_target("Гримм Братья", "Грим Братя", files, words) == ("Грим Братя", "Гримм Братья")
+    assert bl.variant_target("Грим Братя", "Гримм Братья", files) == ("Гримм Братья", "Грим Братя")
+
+
+def test_variant_target_ignores_prefix_short_forms() -> None:
+    words = Counter(w for n in ["Иванов Максим", "Петров Максим", "Фрай Макс", "Фрай Максим"]
+                    for w in bl.author_words(n))
+    files = {"Фрай Макс": 50, "Фрай Максим": 2}
+    assert bl.variant_target("Фрай Макс", "Фрай Максим", files, words) == ("Фрай Максим", "Фрай Макс")
+
+
+def test_move_variant_decisions_keeps_merged_pair_on_rename() -> None:
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("CREATE TABLE author_variants(a TEXT NOT NULL, b TEXT NOT NULL, tier TEXT NOT NULL, "
+                 "status TEXT NOT NULL DEFAULT 'pending', target TEXT NOT NULL DEFAULT '', updated REAL NOT NULL, "
+                 "PRIMARY KEY(a, b)) WITHOUT ROWID")
+    conn.executemany("INSERT INTO author_variants(a, b, tier, status, target, updated) VALUES (?,?,?,?,?,?)",
+                     [("Грим Братя", "Гримм Братья", "common", "merged", "Грим Братя", 0),
+                      ("Грим Братя", "Гримм, братья", "common", "merged", "Грим Братя", 0),
+                      ("А Б", "В Г", "manual", "pending", "", 0)])
+    assert bl.move_variant_decisions(conn, {"Грим Братя": "Гримм Братья"}) == 1
+    rows = {(r["a"], r["b"], r["status"], r["target"]) for r in conn.execute("SELECT * FROM author_variants")}
+    assert rows == {("Грим Братя", "Гримм Братья", "merged", "Гримм Братья"),
+                    ("Гримм Братья", "Гримм, братья", "merged", "Гримм Братья"),
+                    ("А Б", "В Г", "pending", "")}
+    assert bl.move_variant_decisions(conn, {"А Б": "В Г"}) == 0
+    assert conn.execute("SELECT COUNT(*) FROM author_variants WHERE a='А Б' OR b='А Б'").fetchone()[0] == 0
+    conn.close()
 
 
 def test_periodical_rules_and_table_validation(tmp_path: Path) -> None:
