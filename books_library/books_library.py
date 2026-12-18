@@ -39,6 +39,7 @@ import posixpath
 import re
 import secrets
 import shutil
+import signal
 import sqlite3
 import struct
 import subprocess
@@ -12674,6 +12675,38 @@ def serve(cfg: dict[str, Any], dry_run: bool = False) -> None:
         stop_watch(timeout=10)
 
 
+SESSION_WATCH_INTERVAL = 5.0
+
+
+def user_manager_stopping() -> bool:
+    """Менеджер пользователя systemd завершает сессию (перезагрузка, выключение, выход)."""
+    try:
+        done = subprocess.run(["systemctl", "--user", "is-system-running"], capture_output=True, text=True,
+                              timeout=5, check=False, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return done.stdout.strip() == "stopping"
+
+
+def start_session_exit_watch() -> None:
+    """Завершить режим вместе с сессией пользователя.
+
+    При перезагрузке 17.12 и 18.12.2026 менеджер пользователя так и не остановил oneshot-конвейер
+    books-library-rework: шаги запускались дальше, выключение ждало 2 мин, затем SIGKILL посреди dedup.
+    Причина в systemd не найдена, поэтому режим следит за состоянием менеджера сам и по «stopping»
+    шлёт SIGTERM своей группе процессов (systemd делает каждый ExecStart лидером группы), включая pdftotext и Calibre.
+    """
+    def watch() -> None:
+        while True:
+            time.sleep(SESSION_WATCH_INTERVAL)
+            if user_manager_stopping():
+                say("сессия пользователя завершается — режим прерван", "session_stopping", logging.WARNING)
+                os.killpg(os.getpgrp(), signal.SIGTERM)
+                return
+
+    threading.Thread(target=watch, name="session-exit-watch", daemon=True).start()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Лёгкая веб-библиотека книг: каталог в SQLite и интерфейс в браузере.")
     parser.add_argument("command", nargs="?", choices=("serve", "scan", *FILE_CHANGING, *CLI_COMMANDS), default="serve",
@@ -12783,6 +12816,12 @@ def main(argv: list[str] | None = None) -> int:
                 raw.update(to=args.to or "epub", overwrite=args.overwrite, skip_newer=args.skip_newer, exclude=args.exclude,
                            author=args.author, title_mode=args.title_mode, toc=not args.no_toc, toc_depth=args.toc_depth,
                            delete_source=args.delete_source, allow_no_author=args.allow_no_author)
+            # Под systemd (INVOCATION_ID): при завершении сессии не начинать шаг и прервать идущий.
+            if os.environ.get("INVOCATION_ID") and not args.dry_run:
+                if user_manager_stopping():
+                    say(f"сессия пользователя завершается — {command} не запущен", "session_stopping", logging.WARNING)
+                    return 1
+                start_session_exit_watch()
             run_command(cfg, command, args.dry_run, command_params(command, raw))
         else:
             serve(cfg, dry_run=args.dry_run)
