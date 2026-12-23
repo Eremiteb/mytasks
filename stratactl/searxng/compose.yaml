@@ -1,0 +1,41 @@
+services:
+  searxng:
+    image: docker.io/searxng/searxng:2026.12.23-83df62b08@sha256:12a3ae4fb007c08a874606c05d9ba6d1a54e071c7dd1774c7929b3a4e53c8464
+    container_name: searxng
+    restart: unless-stopped
+    # Только loopback: наружу не публикуется.
+    ports:
+      - "127.0.0.1:8888:8080"
+    # SEARXNG_SECRET; файл 0600 вне git.
+    env_file:
+      - ${HOME}/.config/searxng/secret.env
+    volumes:
+      - ./settings.yml:/etc/searxng/settings.yml:ro
+      - searxng-cache:/var/cache/searxng
+    # Образ стартует без дополнительных capabilities (проверено): cap_add не нужен.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Entrypoint пишет в /tmp и пересобирает CA-bundle в /etc/ssl/certs:
+    # эти пути — tmpfs, остальной rootfs только для чтения.
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /etc/ssl/certs
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      # В образе есть только wget (curl и python3 отсутствуют).
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  searxng-cache:

@@ -1,0 +1,24 @@
+# SearXNG для Strata (локальный поисковый бэкенд, только 127.0.0.1).
+# Секрет здесь не хранится: SEARXNG_SECRET из ~/.config/searxng/secret.env
+# переопределяет server.secret_key (environ_name в settings_defaults.py).
+
+use_default_settings: true
+
+general:
+  instance_name: "strata-local"
+
+server:
+  secret_key: "set-by-env"
+  limiter: false
+  public_instance: false
+  image_proxy: false
+  method: "GET"
+
+search:
+  formats:
+    - html
+    - json
+  safe_search: 0
+
+outgoing:
+  request_timeout: 5.0

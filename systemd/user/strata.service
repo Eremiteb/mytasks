@@ -22,6 +22,11 @@ TimeoutStopSec=60
 Restart=on-failure
 RestartSec=15
 NoNewPrivileges=yes
+# Запись только туда, куда Strata реально пишет: модели и журнал, состояние сервера, кэш CUDA JIT.
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/strata %h/.local/state/strata %h/.nv
+SystemCallArchitectures=native
 PrivateTmp=yes
 LockPersonality=yes
 RestrictRealtime=yes

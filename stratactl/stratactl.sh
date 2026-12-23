@@ -8,6 +8,8 @@
 # Без аргументов в терминале открывает интерактивное меню.
 # Шаги, меняющие систему, поддерживают -n/--dry-run: только план, без записи.
 set -Eeuo pipefail
+# Подстановки $(...) наследуют set -e: ошибка функции внутри них не теряется молча
+shopt -s inherit_errexit
 
 ###############################################################################
 # SCRIPT ID / PATHS
@@ -70,7 +72,6 @@ DEPS_CHANGED=0
 SWAP_MOVED=""
 SWAP_INSTALLED=""
 TMP_FILES=()
-
 cleanup_tmp() {
     if ((${#TMP_FILES[@]} > 0)); then
         rm -f -- "${TMP_FILES[@]}"
@@ -201,12 +202,14 @@ pid_in_unit() {
 
 # PID движка (процесс с путём ${STRATA_SRC}/${ENGINE_BUILD_DIR}/strata): сначала из юнита
 engine_pid() {
-    local want cg pid args first=""
+    local want cg pid args first="" rc
     want="$(engine_path)"
     cg="$(unit_cgroup)"
     while read -r pid args; do
         if [[ "${args}" != "${want}" && "${args}" != "${want} "* ]]; then continue; fi
-        if pid_in_unit "${pid}" "${cg}"; then
+        pid_in_unit "${pid}" "${cg}"
+        rc=$?
+        if ((rc == 0)); then
             printf '%s' "${pid}"
             return 0
         fi
@@ -255,13 +258,16 @@ engine_version() {
 
 # Ожидание API после start/restart: прогресс раз в 10 с, при failed — выход
 wait_api() {
-    local t=0
+    local t=0 state rc
     while ((t < HEALTH_TIMEOUT_SECS)); do
-        if api_up 3; then
+        api_up 3
+        rc=$?
+        if ((rc == 0)); then
             info "  API: отвечает (${t} с)"
             return 0
         fi
-        if [[ "$(unit_state)" == "failed" ]]; then
+        state="$(unit_state)"
+        if [[ "${state}" == "failed" ]]; then
             warn "юнит ${STRATA_UNIT} в состоянии failed; последние строки журнала:"
             journalctl --user -u "${STRATA_UNIT}" -n 15 --no-pager >&2 2>/dev/null || true
             return 1
@@ -290,13 +296,14 @@ cfg_require() {
 cmd_status() {
     local ustate uen model api_ok=0 models_raw="" models_csv="" served=0
     local epid rss rss_b vram_pid gline used total util ram_kib ram_b disk_b
-    local exe version commit vision_state="off" json_out
+    local exe version commit vision_state="off" json_out has_vision disk_h
     ustate="$(unit_state)"
     uen="$(unit_enabled)"
     model="$(cfg_value '.model_name // ""')"
     exe="$(cfg_value '.exe // ""')"
     [[ -n "${exe}" ]] && exe="$(abs_path "${exe}")"
-    if [[ "$(cfg_value 'if has("vision") then "1" else "0" end')" == "1" ]]; then vision_state="on"; fi
+    has_vision="$(cfg_value 'if has("vision") then "1" else "0" end')"
+    if [[ "${has_vision}" == "1" ]]; then vision_state="on"; fi
 
     models_raw="$(curl -fsS --max-time 5 "${STRATA_URL}/v1/models" 2>/dev/null || true)"
     if [[ -n "${models_raw}" ]] && jq -e . <<<"${models_raw}" >/dev/null 2>&1; then
@@ -366,7 +373,8 @@ cmd_status() {
         ram_b="$(human_bytes "$((ram_kib * 1024))")"
         info "RAM: доступно ${ram_b}"
     fi
-    info "Диск каталога конфига: свободно $(human_bytes "${disk_b:-0}")"
+    disk_h="$(human_bytes "${disk_b:-0}")"
+    info "Диск каталога конфига: свободно ${disk_h}"
     info "Версия движка: ${version:-?}; коммит исходников: ${commit:-?}; vision: ${vision_state}"
     return 0
 }
@@ -375,9 +383,11 @@ cmd_status() {
 # КОМАНДЫ: сервис и логи
 ###############################################################################
 cmd_service() {
-    local action="$1"
+    local action="$1" rc
     need_cmd systemctl
-    act "service_${action}" "systemctl --user ${action} ${STRATA_UNIT}" || return 0
+    act "service_${action}" "systemctl --user ${action} ${STRATA_UNIT}"
+    rc=$?
+    if ((rc != 0)); then return 0; fi
     if ! systemctl --user "${action}" "${STRATA_UNIT}"; then
         warn "systemctl --user ${action} ${STRATA_UNIT} завершился ошибкой; последние строки журнала:"
         journalctl --user -u "${STRATA_UNIT}" -n 15 --no-pager >&2 2>/dev/null || true
@@ -387,7 +397,9 @@ cmd_service() {
         info "остановлено: ${STRATA_UNIT}"
         return 0
     fi
-    wait_api || return 1
+    wait_api
+    rc=$?
+    if ((rc != 0)); then return 1; fi
     info "готово: ${STRATA_UNIT} (${action})"
 }
 
@@ -450,8 +462,8 @@ doctor_summary() {
 }
 
 cmd_doctor() {
-    local load en st port listen local_addrs bad ram_kib exe abs items label p
-    local libs cg pid args foreign="" n_foreign=0 ver
+    local load en st port listen local_addrs bad ram_kib ram_h exe items label p
+    local libs cg pid args foreign="" n_foreign=0 ver rc
     DOCTOR_PROBLEMS=0
     info "Проверка strata:"
 
@@ -461,7 +473,9 @@ cmd_doctor() {
     if [[ "${en}" == "enabled" ]]; then doctor_check 1 "юнит включён (автозапуск)"; else doctor_check 0 "юнит не включён: ${en}"; fi
     st="$(unit_state)"
     if [[ "${st}" == "active" ]]; then doctor_check 1 "юнит активен"; else doctor_check 0 "юнит не активен: ${st}"; fi
-    if api_up 3; then doctor_check 1 "API отвечает (${STRATA_URL})"; else doctor_check 0 "API не отвечает (${STRATA_URL})"; fi
+    api_up 3
+    rc=$?
+    if ((rc == 0)); then doctor_check 1 "API отвечает (${STRATA_URL})"; else doctor_check 0 "API не отвечает (${STRATA_URL})"; fi
 
     if [[ ! -f "${STRATA_CONFIG}" ]] || ! jq empty "${STRATA_CONFIG}" >/dev/null 2>&1; then
         doctor_check 0 "конфиг нет или не JSON: ${STRATA_CONFIG}"
@@ -545,7 +559,8 @@ cmd_doctor() {
 
     ram_kib="$(mem_available_kib)"
     if [[ -n "${ram_kib}" ]] && ((ram_kib >= 2 * 1024 * 1024)); then
-        doctor_check 1 "свободной RAM $(human_bytes "$((ram_kib * 1024))") (не меньше 2 ГиБ)"
+        ram_h="$(human_bytes "$((ram_kib * 1024))")"
+        doctor_check 1 "свободной RAM ${ram_h} (не меньше 2 ГиБ)"
     else
         doctor_check 0 "свободной RAM меньше 2 ГиБ: закройте приложения или выгрузите модели"
     fi
@@ -554,7 +569,9 @@ cmd_doctor() {
     cg="$(unit_cgroup)"
     while read -r pid args; do
         if [[ "${args}" != "${STRATA_SRC}/"* ]]; then continue; fi
-        if pid_in_unit "${pid}" "${cg}"; then continue; fi
+        pid_in_unit "${pid}" "${cg}"
+        rc=$?
+        if ((rc == 0)); then continue; fi
         foreign+="pid ${pid}: ${args:0:90}"$'\n'
         n_foreign=$((n_foreign + 1))
     done < <(ps -eo pid=,args= 2>/dev/null || true)
@@ -571,14 +588,18 @@ cmd_doctor() {
 ###############################################################################
 # КОМАНДЫ: конфиг движка (запись с резервной копией, атомарно)
 ###############################################################################
-# Фильтры jq: значения передаются через env (CFG_*), не подставляются в текст
-JQ_LIB='def tok_is_flag: type == "string" and startswith("--");
+# Фильтры jq: значения передаются через env (CFG_*), не подставляются в текст.
+# Heredoc с кавычками в разделителе не раскрывает $ — переменные jq остаются как есть.
+JQ_LIB="$(cat <<'JQ'
+def tok_is_flag: type == "string" and startswith("--");
 def strip_flag($f):
   if length == 0 then .
   elif .[0] == $f then (.[1:] | (if length > 0 and (.[0] | tok_is_flag | not) then .[1:] else . end) | strip_flag($f))
   else [.[0]] + (.[1:] | strip_flag($f)) end;
-'
-JQ_SET_ARG='.args as $a
+JQ
+)"
+JQ_SET_ARG="$(cat <<'JQ'
+.args as $a
 | ([ $a | keys[] | select($a[.] == env.CFG_FLAG) ] | first) as $i
 | if $i == null then
     .args = $a + (if env.CFG_HASVAL == "1" then [env.CFG_FLAG, env.CFG_VAL] else [env.CFG_FLAG] end)
@@ -588,11 +609,14 @@ JQ_SET_ARG='.args as $a
     else
       .args = ($a | .[$i + 1] = env.CFG_VAL)
     end
-  else . end'
+  else . end
+JQ
+)"
 JQ_UNSET_ARG='.args |= strip_flag(env.CFG_FLAG)'
 # off запоминает индекс --vision в .args (vision_disabled_args_index); on вставляет флаг на тот же
 # индекс (больше длины — в конец) и не дублирует, если --vision уже есть
-JQ_VISION_ON='if has("vision_disabled") then
+JQ_VISION_ON="$(cat <<'JQ'
+if has("vision_disabled") then
     ((.args // []) as $a
      | (.vision_disabled_args_index // ($a | length)) as $i
      | .vision = .vision_disabled
@@ -601,24 +625,30 @@ JQ_VISION_ON='if has("vision_disabled") then
        then .args = ($a[0:$i] + ["--vision"] + $a[$i:])
        else . end)
   else . end
-| if ((.args // []) | any(. == "--vision")) then . else .args += ["--vision"] end'
-JQ_VISION_OFF='if has("vision") then
+| if ((.args // []) | any(. == "--vision")) then . else .args += ["--vision"] end
+JQ
+)"
+JQ_VISION_OFF="$(cat <<'JQ'
+if has("vision") then
     (((.args // []) | index("--vision")) as $i
      | .vision_disabled = .vision
      | del(.vision)
      | if $i == null then .
        else .vision_disabled_args_index = $i | .args = ((.args // []) | map(select(. != "--vision"))) end)
-  else . end'
+  else . end
+JQ
+)"
 
 # Оставить CONFIG_BACKUP_KEEP самых новых копий ${STRATA_CONFIG}.bak-ГГГГММДД-ЧЧММСС
 prune_config_backups() {
-    local f i
+    local f i listing
     local -a found=() sorted=()
     shopt -s nullglob
     found=("${STRATA_CONFIG}".bak-*)
     shopt -u nullglob
     ((${#found[@]} > CONFIG_BACKUP_KEEP)) || return 0
-    mapfile -t sorted < <(printf '%s\n' "${found[@]}" | sort -r)
+    listing="$(printf '%s\n' "${found[@]}" | sort -r)"
+    mapfile -t sorted <<<"${listing}"
     for ((i = CONFIG_BACKUP_KEEP; i < ${#sorted[@]}; i++)); do
         f="${sorted[i]}"
         rm -f -- "${f}" || warn "не удалось удалить старую резервную копию ${f}"
@@ -627,7 +657,7 @@ prune_config_backups() {
 
 # Запись нового содержимого конфига: diff в dry-run; иначе резервная копия и атомарная замена
 cfg_commit() {
-    local new="$1" desc="$2" cfg_dir bak target_tmp
+    local new="$1" desc="$2" cfg_dir bak target_tmp rc
     [[ "${CONFIG_BACKUP_KEEP}" =~ ^[0-9]+$ ]] || die "CONFIG_BACKUP_KEEP должен быть целым числом: «${CONFIG_BACKUP_KEEP}»" 2
     cfg_dir="$(dirname -- "${STRATA_CONFIG}")"
     if cmp -s -- "${STRATA_CONFIG}" "${new}"; then
@@ -637,10 +667,12 @@ cfg_commit() {
     if [[ "${DRY_RUN}" -eq 1 ]]; then
         info "[dry-run] изменения конфига (${desc}):"
         diff -u --label "${STRATA_CONFIG} (сейчас)" --label "${STRATA_CONFIG} (после)" "${STRATA_CONFIG}" "${new}" || true
-        act "config_write" "${desc}: ${STRATA_CONFIG} (резервная копия .bak-ГГГГММДД-ЧЧММСС)" || true
+        act "config_write" "${desc}: ${STRATA_CONFIG} (резервная копия .bak-ГГГГММДД-ЧЧММСС)"
         return 0
     fi
-    act "config_write" "${desc}: ${STRATA_CONFIG}" || return 0
+    act "config_write" "${desc}: ${STRATA_CONFIG}"
+    rc=$?
+    if ((rc != 0)); then return 0; fi
     bak="${STRATA_CONFIG}.bak-$(date '+%Y%m%d-%H%M%S')"
     install -m 0600 -- "${STRATA_CONFIG}" "${bak}" || die "не удалось создать резервную копию ${bak}" 1
     prune_config_backups
@@ -691,7 +723,7 @@ cmd_config_edit() {
     local before now tmp editor_cmd=()
     cfg_require
     if [[ "${DRY_RUN}" -eq 1 ]]; then
-        act "config_edit" "открыть ${STRATA_CONFIG} в редакторе, проверить JSON и записать с резервной копией" || true
+        act "config_edit" "открыть ${STRATA_CONFIG} в редакторе, проверить JSON и записать с резервной копией"
         return 0
     fi
     [[ -t 0 ]] || die "config edit требует терминал" 2
@@ -727,12 +759,13 @@ cmd_config() {
 }
 
 cmd_vision() {
-    local mode="${1:-}"
+    local mode="${1:-}" has_sec
     (($# == 1)) || die "использование: vision on|off" 2
     cfg_require
     case "${mode}" in
         on)
-            if [[ "$(cfg_value 'if has("vision") or has("vision_disabled") then "1" else "0" end')" != "1" ]]; then
+            has_sec="$(cfg_value 'if has("vision") or has("vision_disabled") then "1" else "0" end')"
+            if [[ "${has_sec}" != "1" ]]; then
                 die "в конфиге нет секции vision (ни .vision, ни .vision_disabled)" 1
             fi
             cfg_apply "vision on" "${JQ_VISION_ON}"
@@ -751,10 +784,12 @@ cmd_bench() {
     [[ -n "${model}" ]] || die "в конфиге нет model_name" 1
     need_cmd python3 timeout
     if [[ "${DRY_RUN}" -eq 1 ]]; then
-        act "bench" "замер ${model} через ${STRATA_URL} (таймаут ${BENCH_TIMEOUT_SECS} с)" || true
+        act "bench" "замер ${model} через ${STRATA_URL} (таймаут ${BENCH_TIMEOUT_SECS} с)"
         return 0
     fi
-    api_up 5 || die "API ${STRATA_URL} не отвечает; сначала stratactl start" 1
+    api_up 5
+    rc=$?
+    if ((rc != 0)); then die "API ${STRATA_URL} не отвечает; сначала stratactl start" 1; fi
     log_json "INFO" "bench" "${model}"
     out="$(timeout "${BENCH_TIMEOUT_SECS}" python3 -I "${SCRIPT_DIR}/strata_bench.py" --json "${STRATA_URL}" "${model}")" || rc=$?
     if ((rc != 0)); then
@@ -779,7 +814,8 @@ validate_ref() {
 # Последний релизный тег vX.Y.Z в origin: печатает «ТЕГ SHA_КОММИТА»
 latest_release_tag() {
     local listing
-    listing="$(git -C "${STRATA_SRC}" ls-remote --tags origin 'refs/tags/v*')" || return 1
+    listing="$(git -C "${STRATA_SRC}" ls-remote --tags origin 'refs/tags/v*')" \
+        || die "не удалось получить список тегов origin" 1
     awk '
         { sha = $1; ref = $2
           peeled = sub(/\^\{\}$/, "", ref)
@@ -796,7 +832,7 @@ resolve_update_ref() {
     UPD_SHA=""
     UPD_LABEL=""
     if [[ "${ref}" == "latest-tag" ]]; then
-        line="$(latest_release_tag)" || die "не удалось получить список тегов origin" 1
+        line="$(latest_release_tag)"
         [[ -n "${line}" ]] || die "в origin нет релизных тегов vX.Y.Z" 1
         UPD_FETCH="refs/tags/${line%% *}"
         UPD_SHA="${line##* }"
@@ -887,6 +923,12 @@ swap_dirs() {
     done
 }
 
+# Запуск юнита и ожидание API: код возврата — итог обоих шагов
+start_and_wait() {
+    systemctl --user start "${STRATA_UNIT}" || return 1
+    wait_api
+}
+
 # Откат только того, что swap_dirs сделал: поставленные новые каталоги удаляются,
 # переставленные *.prev возвращаются на место. Ошибки — предупреждением.
 rollback_dirs() {
@@ -905,7 +947,7 @@ rollback_dirs() {
 
 cmd_update() {
     local ref="${STRATA_REF:-latest-tag}" bench=0 force=0 before="" after_req="" before_req
-    local engine_new vision_new
+    local engine_new vision_new rc_engine rc_vision rc
     while (($# > 0)); do
         case "$1" in
             --ref)
@@ -938,12 +980,12 @@ cmd_update() {
     engine_new="${STRATA_SRC}/${ENGINE_BUILD_DIR}.new"
     vision_new="${STRATA_SRC}/${VISION_BUILD_DIR}.new"
     if [[ "${DRY_RUN}" -eq 1 ]]; then
-        act "fetch" "git fetch --depth 1 origin ${UPD_FETCH} и checkout ${UPD_SHA:0:7} (${UPD_LABEL})" || true
-        act "deps" "pip install -r terminal/requirements.txt, если файл изменился" || true
-        act "build" "cmake engine → ${engine_new} (target strata) и terminal/tools/vision → ${vision_new} (target strata-vision), CUDA sm_${CUDA_ARCH}; проверка --version и ldd" || true
-        act "swap" "остановить ${STRATA_UNIT}; ${ENGINE_BUILD_DIR} и ${VISION_BUILD_DIR} → *.prev (старый .prev удалить), *.new → рабочие; запустить и дождаться API; при сбое — откат" || true
+        act "fetch" "git fetch --depth 1 origin ${UPD_FETCH} и checkout ${UPD_SHA:0:7} (${UPD_LABEL})"
+        act "deps" "pip install -r terminal/requirements.txt, если файл изменился"
+        act "build" "cmake engine → ${engine_new} (target strata) и terminal/tools/vision → ${vision_new} (target strata-vision), CUDA sm_${CUDA_ARCH}; проверка --version и ldd"
+        act "swap" "остановить ${STRATA_UNIT}; ${ENGINE_BUILD_DIR} и ${VISION_BUILD_DIR} → *.prev (старый .prev удалить), *.new → рабочие; запустить и дождаться API; при сбое — откат"
         if ((bench == 1)); then
-            act "bench" "замер до и после обновления" || true
+            act "bench" "замер до и после обновления"
         fi
         info "откат: каталоги *.prev (${ENGINE_BUILD_DIR}.prev, ${VISION_BUILD_DIR}.prev)"
         return 0
@@ -984,17 +1026,26 @@ cmd_update() {
     info "== [3/5] Сборка движка и vision (прогресс — проценты cmake)"
     rm -rf -- "${engine_new}" "${vision_new}"
     log_json "INFO" "build" "${UPD_SHA:0:7} sm_${CUDA_ARCH} -j${BUILD_JOBS}"
-    if ! build_target "${STRATA_SRC}/engine" "${engine_new}" strata \
+    build_target "${STRATA_SRC}/engine" "${engine_new}" strata \
         -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_CUDA=ON -DSTRATA_NATIVE_EXPERTS=ON \
-        -DSTRATA_BUILD_TESTS=OFF "-DCMAKE_CUDA_ARCHITECTURES=${CUDA_ARCH}" "-DSTRATA_GEOMETRY=${STRATA_GEOMETRY}"; then
+        -DSTRATA_BUILD_TESTS=OFF "-DCMAKE_CUDA_ARCHITECTURES=${CUDA_ARCH}" "-DSTRATA_GEOMETRY=${STRATA_GEOMETRY}"
+    rc=$?
+    if ((rc != 0)); then
         restore_source
         die "сборка движка не удалась; исходники возвращены на ${CUR_SHA:0:7}" 1
     fi
-    if ! build_target "${STRATA_SRC}/terminal/tools/vision" "${vision_new}" strata-vision -DSTRATA_PORTABLE=OFF; then
+    build_target "${STRATA_SRC}/terminal/tools/vision" "${vision_new}" strata-vision -DSTRATA_PORTABLE=OFF
+    rc=$?
+    if ((rc != 0)); then
         restore_source
         die "сборка vision не удалась; исходники возвращены на ${CUR_SHA:0:7}" 1
     fi
-    if ! check_binary "${engine_new}/strata" || ! check_binary "${vision_new}/bin/strata-vision"; then
+    # Обе проверки выполняются всегда: предупреждения по каждому бинарнику выводятся сразу
+    check_binary "${engine_new}/strata"
+    rc_engine=$?
+    check_binary "${vision_new}/bin/strata-vision"
+    rc_vision=$?
+    if ((rc_engine != 0 || rc_vision != 0)); then
         restore_source
         rm -rf -- "${engine_new}" "${vision_new}"
         die "новая сборка не прошла проверку; исходники возвращены на ${CUR_SHA:0:7}, *.new удалены" 1
@@ -1006,18 +1057,22 @@ cmd_update() {
         die "systemctl --user stop ${STRATA_UNIT} не выполнен; каталоги не тронуты" 1
     fi
     log_json "INFO" "swap" "${ENGINE_BUILD_DIR}, ${VISION_BUILD_DIR}"
-    if ! swap_dirs; then
+    swap_dirs
+    rc=$?
+    if ((rc != 0)); then
         rollback_dirs
         restore_source
         systemctl --user start "${STRATA_UNIT}" || true
         die "замена каталогов не удалась; прежняя версия возвращена" 1
     fi
-    if ! systemctl --user start "${STRATA_UNIT}" || ! wait_api; then
+    start_and_wait
+    rc=$?
+    if ((rc != 0)); then
         warn "новая версия не поднялась: откат к *.prev"
         rollback_dirs
         restore_source
         systemctl --user start "${STRATA_UNIT}" || true
-        wait_api || true
+        wait_api
         die "обновление откатано на прежнюю версию" 1
     fi
     info "== [5/5] Установлено: ${UPD_LABEL} (${UPD_SHA:0:7})"
@@ -1038,7 +1093,7 @@ cmd_menu() {
     local choice a
     while true; do
         printf '\n'
-        cmd_status || true
+        cmd_status
         cat <<'EOF'
 
 stratactl — действия:
@@ -1049,20 +1104,20 @@ stratactl — действия:
 EOF
         read -r -p "Выбор: " choice || return 0
         case "${choice}" in
-            1) cmd_service start || true ;;
-            2) cmd_service stop || true ;;
-            3) cmd_service restart || true ;;
-            4) cmd_logs unit -f || true ;;
-            5) cmd_logs engine -f || true ;;
-            6) cmd_doctor || true ;;
-            7) cmd_config show || true ;;
-            8) cmd_config edit || true ;;
+            1) cmd_service start ;;
+            2) cmd_service stop ;;
+            3) cmd_service restart ;;
+            4) cmd_logs unit -f ;;
+            5) cmd_logs engine -f ;;
+            6) cmd_doctor ;;
+            7) cmd_config show ;;
+            8) cmd_config edit ;;
             9)
                 read -r -p "vision (on|off): " a || return 0
-                cmd_vision "${a}" || true
+                cmd_vision "${a}"
                 ;;
-            10) cmd_bench || true ;;
-            11) cmd_update || true ;;
+            10) cmd_bench ;;
+            11) cmd_update ;;
             0|q|exit) return 0 ;;
             *) info "нет такого пункта" ;;
         esac
@@ -1087,7 +1142,7 @@ usage() {
   config show                  печать конфига
   config set-arg ФЛАГ ЗНАЧЕНИЕ задать значение флага в .args (пустое значение — только флаг)
   config unset-arg ФЛАГ        удалить флаг и его значение из .args
-  config edit                  правка в редакторе ($EDITOR) с проверкой JSON
+  config edit                  правка в редакторе (\$EDITOR) с проверкой JSON
   vision on|off                включить/выключить vision (секция .vision ↔ .vision_disabled, флаг --vision)
 Замер и обновление:
   bench                        замер скорости генерации (strata_bench.py)
@@ -1141,23 +1196,30 @@ esac
 log_json "INFO" "start" "stratactl ${CMD:-menu}" "$*"
 
 rc=0
+# Обработчики команд выполняются без set -e, как раньше при вызове в «||»: ошибки каждой
+# проверки ловятся по коду возврата. set -e возвращается после диспетчера.
+set +e
 case "${CMD}" in
     "")
-        if [[ -t 0 && -t 1 ]]; then cmd_menu || rc=$?; else cmd_status || rc=$?; fi
+        if [[ -t 0 && -t 1 ]]; then cmd_menu; else cmd_status; fi
+        rc=$?
         ;;
-    status) cmd_status || rc=$? ;;
-    start|stop|restart) cmd_service "${CMD}" || rc=$? ;;
-    logs) cmd_logs "$@" || rc=$? ;;
-    doctor) cmd_doctor || rc=$? ;;
-    config) cmd_config "$@" || rc=$? ;;
-    vision) cmd_vision "$@" || rc=$? ;;
-    bench) cmd_bench || rc=$? ;;
-    update) cmd_update "$@" || rc=$? ;;
-    menu) cmd_menu || rc=$? ;;
+    status) cmd_status; rc=$? ;;
+    start|stop|restart) cmd_service "${CMD}"; rc=$? ;;
+    logs) cmd_logs "$@"; rc=$? ;;
+    doctor) cmd_doctor; rc=$? ;;
+    config) cmd_config "$@"; rc=$? ;;
+    vision) cmd_vision "$@"; rc=$? ;;
+    bench) cmd_bench; rc=$? ;;
+    update) cmd_update "$@"; rc=$? ;;
+    menu) cmd_menu; rc=$? ;;
     help) usage ;;
     *) usage >&2; die "неизвестная команда «${CMD}»" 2 ;;
 esac
+set -e
 
 log_json "INFO" "done" "stratactl ${CMD:-menu}" "rc=${rc}"
 cleanup_logs
+# trap EXIT покрывает аварийные выходы (die); здесь очистка и при обычном завершении
+cleanup_tmp
 exit "${rc}"

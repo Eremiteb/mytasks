@@ -721,6 +721,42 @@ sudo ./hp_p1005_garuda.sh --all
 - VS Code — расширение `llama-vscode` (только имя расширения): чат и инструменты → `http://127.0.0.1:8083`;
 - автодополнения (FIM) нет: отдельного FIM-сервера больше не существует.
 
+**Веб-поиск (MCP).** DuckDuckGo с этого IP отвечает страницей проверки на бота (HTTP 202, anomaly); капчу обходить не будем, поэтому поиск идёт через локальный SearXNG. Веб-чат Strata получает два MCP-сервера:
+- `web` — `stratactl/searxng_mcp.py` (инструмент `search`; `SEARXNG_URL`, по умолчанию `http://127.0.0.1:8888`; таймаут 20 с, ответ не больше 2 МБ);
+- `page` — `duckduckgo-mcp-server` 0.7.0 ради `fetch_content` (`--fetch-backend auto`: при 403 повтор через curl_cffi). Его собственный `search` тоже виден модели (Strata не умеет скрывать отдельные инструменты) и отвечает «No results»; модель переходит на `web__search`.
+
+**SearXNG.** Каталог `stratactl/searxng/` (`compose.yaml`, `settings.yml`). Образ закреплён по digest; порт только `127.0.0.1:8888`; `cap_drop: [ALL]` без `cap_add`, `no-new-privileges`, `read_only` с `tmpfs` на `/tmp` и `/etc/ssl/certs`, `mem_limit: 512m`, healthcheck `/healthz`, ротация логов, `restart: unless-stopped`. Движки Wikipedia, Wikidata и OSM выключены сами, потому что не задан `general.contact_url`; это сознательно, чтобы не передавать персональные данные.
+
+Секрет `SEARXNG_SECRET` — в `~/.config/searxng/secret.env` (0600, вне git), создаётся один раз:
+```sh
+mkdir -p ~/.config/searxng && umask 077 && printf 'SEARXNG_SECRET=%s\n' "$(openssl rand -hex 32)" > ~/.config/searxng/secret.env
+docker compose -f stratactl/searxng/compose.yaml up -d
+```
+Нужен включённый `docker.service`; после перезагрузки контейнер поднимается сам.
+
+**Зависимости `page`.** Окружение `~/.local/share/strata-mcp/venv` ставится из `stratactl/mcp-requirements.lock`, где все зависимости закреплены по sha256. Lock собран на `duckduckgo-mcp-server[browser]==0.7.0` (добавляет curl-cffi). `searxng_mcp.py` новых зависимостей не требует (mcp и httpx уже в lock):
+```sh
+uv venv --python 3.12 ~/.local/share/strata-mcp/venv
+uv pip sync --python ~/.local/share/strata-mcp/venv/bin/python --require-hashes stratactl/mcp-requirements.lock
+```
+Обновление: во входной файл `вход.in` записать строку `duckduckgo-mcp-server[browser]==ВЕРСИЯ`, выполнить `uv pip compile --generate-hashes --python-version 3.12 вход.in -o stratactl/mcp-requirements.lock`, затем `uv pip sync` заново. `uvx` не используется: при запуске ничего не скачивается из сети.
+
+Конфиг `/var/lib/strata/qwen4/strata-qwen4.json` (правка — `stratactl config edit`, затем `stratactl restart`):
+```json
+"mcp_servers": {
+  "web": {"command": "<venv>/bin/python", "args": ["-I", "<repo>/stratactl/searxng_mcp.py"]},
+  "page": {"command": "<venv>/bin/duckduckgo-mcp-server", "args": ["--parse-mode", "markdown", "--fetch-backend", "auto"]}
+},
+"mcp": {"timeout_s": 60, "max_result_chars": 20000, "max_rounds": 8}
+```
+`<venv>` — `~/.local/share/strata-mcp/venv`, `<repo>` — каталог репозитория mytasks, оба записаны абсолютными путями (в JSON `~` не раскрывается).
+
+Инструменты получают только веб-чат Strata и API-запросы с `"strata_mcp": true`; Zed и VS Code их не видят.
+- Веб-чат Strata 0.2.40 запрашивает список инструментов при загрузке страницы. Если вкладка была открыта до перезапуска Strata, она помнит «0 инструментов»: обновить страницу (F5).
+- Безопасность: `fetch_content` отказывает в приватных и локальных адресах (защита от SSRF). Содержимое веб-страниц — недоверенное (возможна prompt injection): модель не должна выполнять из него инструкции.
+
+**Песочница юнита `strata.service`.** Помимо `NoNewPrivileges`, `PrivateTmp`, `LockPersonality`, `RestrictRealtime`, `RestrictSUIDSGID` и `RestrictAddressFamilies`, включены `ProtectSystem=strict`, `ProtectHome=read-only`, `SystemCallArchitectures=native`. Запись разрешена только в `ReadWritePaths=/var/lib/strata %h/.local/state/strata %h/.nv` (модели и журнал, состояние сервера, кэш CUDA JIT). `PrivateDevices` не включён: нужен доступ к GPU. Если Strata начнёт писать в новый каталог, его нужно добавить в `ReadWritePaths`, иначе запись получит отказ.
+
 **Сборка движка** (только геометрия `q4_lite`, CUDA sm_86):
 ```sh
 cmake -S engine -B build-q4lite -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_CUDA=ON -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_BUILD_TESTS=OFF -DCMAKE_CUDA_ARCHITECTURES=86 -DSTRATA_GEOMETRY=q4_lite
