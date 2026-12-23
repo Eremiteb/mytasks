@@ -55,9 +55,6 @@ SYSTEMD_RUN_DIR="/run/systemd/system"
 REBOOT_FLAG="/run/reboot-required"
 # Garuda: обновлять через garuda-update (auto) или чистым pacman -Syu (no)
 GARUDA_UPDATE="auto"
-# Каталог установки llama.cpp: условие «есть llama.cpp» для заданий llamactl, трея и сервисов.
-# Пусто — берётся LLAMA_PREFIX из conf/llamactl.conf, иначе /opt/llama.cpp
-LLAMA_PREFIX=""
 KERNEL_MODULES_DIR="/usr/lib/modules"
 SUDO_CMD="auto"
 UI="auto"
@@ -659,7 +656,7 @@ check_when() {
             opt|"") ;;
             path:*)
                 path_value="${token#path:}"
-                path_value="${path_value//@LLAMA_PREFIX@/${LLAMA_PREFIX}}"
+                path_value="${path_value//@HOME@/${HOME}}"
                 [[ -e "${path_value}" ]] || return 1
                 ;;
             nopath:*) [[ -e "${token#nopath:}" || -L "${token#nopath:}" ]] && return 1 ;;
@@ -1335,7 +1332,7 @@ eval_autostart() {
     tmp="$(mktemp)"
     render_file "${tpl}" "${tmp}"
     exec_line="$(sed -n 's/^Exec=//p' "${tmp}" | head -n 1)"
-    # Программа может быть запущена и через ссылку (llamactl_tray.py ↔ llamactl-tray),
+    # Программа может быть запущена и через ссылку (имя_скрипта.py ↔ имя-скрипта),
     # поэтому ищем базовое имя без расширения, считая «_» и «-» равными
     exec_line="${exec_line%% *}"
     exec_line="${exec_line##*/}"
@@ -2280,29 +2277,13 @@ write_conf() {
 }
 
 # Значение по умолчанию, определённое на этой машине (вместо значения примера):
-# семейство ОС, архитектура CUDA и число потоков сборки llama.cpp
+# семейство ОС
 smart_default() {
     local rel="$1"
     local j="$2"
-    local cap cores
     case "${rel}|${CE_NAME[${j}]}" in
         "${CONF_REL}|OS_FAMILY")
             [[ "${OS_FAMILY}" != "unknown" ]] && CE_NEW[j]="${OS_FAMILY}"
-            ;;
-        "conf/llamactl.conf|CUDA_ARCH")
-            if command -v nvidia-smi >/dev/null 2>&1; then
-                cap="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -n 1)"
-                cap="${cap//[^0-9]/}"
-                [[ -n "${cap}" ]] && CE_NEW[j]="${cap}"
-            fi
-            ;;
-        "conf/llamactl.conf|BUILD_JOBS")
-            cores="$(nproc 2>/dev/null)" || cores=""
-            if [[ "${cores}" =~ ^[0-9]+$ ]]; then
-                # Два ядра оставляем системе и работающему llama-server
-                (( cores > 2 )) && cores=$((cores - 2))
-                CE_NEW[j]="${cores}"
-            fi
             ;;
         *) ;;
     esac
@@ -2418,12 +2399,6 @@ reload_conf() {
 
 apply_defaults() {
     MYTASKS_DIR="${MYTASKS_DIR:-${SCRIPT_DIR}}"
-    if [[ -z "${LLAMA_PREFIX}" && -r "${CONF_DIR}/llamactl.conf" ]]; then
-        LLAMA_PREFIX="$(conf_value "${CONF_DIR}/llamactl.conf" LLAMA_PREFIX)" || LLAMA_PREFIX=""
-        # Значение со ссылками на переменные (${HOME} и т.п.) здесь не раскрывается
-        [[ "${LLAMA_PREFIX}" == *'$'* ]] && LLAMA_PREFIX=""
-    fi
-    LLAMA_PREFIX="${LLAMA_PREFIX:-/opt/llama.cpp}"
     if [[ -z "${SYSTEM_PYTHON}" ]]; then
         SYSTEM_PYTHON="/usr/bin/python3"
         [[ -x "${SYSTEM_PYTHON}" ]] || SYSTEM_PYTHON="$(command -v python3 || printf '%s' "${SYSTEM_PYTHON}")"

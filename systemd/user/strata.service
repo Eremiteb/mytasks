@@ -1,0 +1,32 @@
+[Unit]
+Description=Strata: основная локальная модель (Qwen4-35B-A3B) с OpenAI-совместимым API на 127.0.0.1:8083
+Documentation=file://@MYTASKS_DIR@/README.md
+After=network.target
+# Повторы при сбое: не больше 3 запусков за 10 минут — иначе ошибка остаётся видна в systemctl.
+StartLimitIntervalSec=10min
+StartLimitBurst=3
+
+[Service]
+Type=simple
+# Исходники и сборка — STRATA_SRC (git-клон github.com/Niko1221/Strata, движок build-q4lite/strata),
+# конфиг движка — STRATA_CONFIG (аргументы strata, токенизатор, имя модели). Управление — stratactl.
+# Переопределять через systemctl --user edit strata.service.
+Environment=STRATA_SRC=@HOME@/.local/src/strata
+Environment=STRATA_CONFIG=/var/lib/strata/qwen4/strata-qwen4.json
+Environment=STRATA_PORT=8083
+WorkingDirectory=@HOME@/.local/src/strata
+ExecStart=/bin/sh -c 'exec "$STRATA_SRC/.venv/bin/python" -I "$STRATA_SRC/terminal/serve/server.py" --engine strata --config "$STRATA_CONFIG" --host 127.0.0.1 --port "$STRATA_PORT"'
+# Загрузка модели с диска и подготовка кэша экспертов — до нескольких минут.
+TimeoutStartSec=10min
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=15
+NoNewPrivileges=yes
+PrivateTmp=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Strata — управление
+Comment=Иконка в трее: состояние движка Strata, запуск и остановка, vision, проверка, обновление (stratactl)
+Exec=@MYTASKS_DIR@/stratactl/stratactl_tray.py
+Icon=utilities-system-monitor
+Terminal=false
+Categories=Utility;
+X-KDE-autostart-after=panel

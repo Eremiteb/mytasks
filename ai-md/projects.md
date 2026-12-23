@@ -6,10 +6,10 @@
 
 - hoster — его AI.md и карта архитектуры.
 - Obsidian — правила хранилища.
-- Локальные LLM — локальная справка и `llamactl` с dry-run.
+- Локальные LLM — движок Strata и `stratactl` с dry-run.
 - SSH, NFS, QNAP — локальная машинная справка.
 
 ## Эта машина
 
-- Ryzen 7 5800X, RTX 3060 Ti 8 ГБ, 31 ГБ RAM, Garuda/KDE Wayland; llama-server работает на GPU.
+- Ryzen 7 5800X, RTX 3060 Ti 8 ГБ, 31 ГБ RAM, Garuda/KDE Wayland; основная модель — Strata (`strata.service`, 127.0.0.1:8083) на GPU.
 - Решения — под это железо, подтверждать замерами. Перед значимой задачей проверять конфиг и занятость VRAM/RAM.

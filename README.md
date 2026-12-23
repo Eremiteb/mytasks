@@ -44,12 +44,12 @@ mytasks не нужен; оставшиеся от прежней установ
 - `check_mytasks.conf.example`;
 - `cloud_backup_qnap.conf.example` (только для QNAP);
 - `getip.conf.example`;
-- `llamactl.conf.example`;
 - `log_template.conf.example`;
 - `music_downloader.conf.example`;
 - `utility_bills.conf.example`;
 - `sources.conf.example`;
 - `split_by_dash.conf.example`, `split_by_dash.keep.conf.example`;
+- `stratactl.conf.example`;
 - `system_monitor.conf.example`.
 
 Рабочие конфиги создаёт мастер `check_mytasks.sh` (при первом запуске или
@@ -389,7 +389,7 @@ journalctl --user -u check-backups.service -n 20
 6. Проверяет зависимости — все обязательные, ставятся без вопросов, в том числе с `--yes` (неприменимые к машине отсекают условия `family:`/`fs:`/`cmd:`) — и ставит пакеты менеджером своего семейства одним запросом прав.
 7. Проверяет задания и для каждого отсутствующего или неработающего выводит предупреждение с описанием и вопрос «создать?»: «да» — создаёт, «нет» — ничего не меняет и в этом запуске больше не спрашивает.
 
-Кнопки окон: **«Отмена»** относится только к текущему окну (конфиг не создаётся, поле остаётся со значением по умолчанию); **«Стоп»** (в терминале — ответ «стоп») прерывает весь процесс — дальше ничего не спрашивается и не меняется, уже сделанное остаётся, выводится итоговая таблица; продолжить — запустить скрипт снова. «Стоп» есть во всех окнах `zenity`; у `kdialog` — кнопкой в вопросах «да/нет» и пунктом «■ Стоп» в списках (в полях ввода kdialog третьей кнопки нет), поэтому `zenity` выбирается первым (`UI="kdialog"` — принудительно kdialog). Значения по умолчанию, которые можно определить на машине, мастер подставляет сам: `OS_FAMILY` — семейство по `/etc/os-release`, для `conf/llamactl.conf` — `CUDA_ARCH` (compute capability из `nvidia-smi`) и `BUILD_JOBS` (`nproc` − 2).
+Кнопки окон: **«Отмена»** относится только к текущему окну (конфиг не создаётся, поле остаётся со значением по умолчанию); **«Стоп»** (в терминале — ответ «стоп») прерывает весь процесс — дальше ничего не спрашивается и не меняется, уже сделанное остаётся, выводится итоговая таблица; продолжить — запустить скрипт снова. «Стоп» есть во всех окнах `zenity`; у `kdialog` — кнопкой в вопросах «да/нет» и пунктом «■ Стоп» в списках (в полях ввода kdialog третьей кнопки нет), поэтому `zenity` выбирается первым (`UI="kdialog"` — принудительно kdialog). Значение по умолчанию, которое можно определить на машине, мастер подставляет сам: `OS_FAMILY` — семейство по `/etc/os-release`.
 8. Печатает таблицу состояния в начале и (если что-то менялось) итоговую.
 
 **Задания по умолчанию** (массив `JOBS` в начале скрипта, переопределяется в конфиге):
@@ -399,7 +399,7 @@ journalctl --user -u check-backups.service -n 20
 | `check-mytasks.service` | user-юнит | при входе в сеанс: `check-store-mount.sh` (точки монтирования из `/etc/fstab`), затем сам скрипт |
 | `conf/check_mytasks.conf` | конфиг | каталог mytasks, семейство ОС, способ повышения прав |
 | `system-monitor.timer` | системный юнит | `system_monitor.sh` каждые 6 ч: запускает root-копию из `ROOT_LIB_DIR` в песочнице systemd |
-| `system_monitor.sh`, `system_monitor.conf`, `llamactl-root` | root-file | root-копии (`root:root`) в `ROOT_LIB_DIR` и настройки в `ROOT_CONF_DIR`; «отличается» — содержимое или права не совпадают с исходником, обновление с подтверждением |
+| `system_monitor.sh`, `system_monitor.conf` | root-file | root-копии (`root:root`) в `ROOT_LIB_DIR` и настройки в `ROOT_CONF_DIR`; «отличается» — содержимое или права не совпадают с исходником, обновление с подтверждением |
 | `check-backups.timer` | user-юнит | `check_backups.sh` раз в сутки |
 | `sources.timer` | user-юнит | `sources.sh` ежедневно в 21:30, пропущенный запуск — после загрузки; ждёт окончания скачивания музыки, блокирует выключение до конца |
 | `agent-skills-sync.timer` | user-юнит | `install_agent_skills.sh --apply` раз в сутки: навык `model-routing` на всех устройствах |
@@ -415,7 +415,7 @@ journalctl --user -u check-backups.service -n 20
 | `conf/check_backups.conf`, `conf/sources.conf`, `music_downloader/music_downloader.json`, `utility_bills/utility_bills.json`, `books_library/books_library.json` | конфиг | создаются мастером |
 | `music_downloader/venv`, `utility_bills/venv` | venv | `music_downloader/setup_venv.sh`, `utility_bills/setup_venv.sh` |
 | `system_monitor/system_monitor.db`, `music_downloader/music_downloader.db`, `utility_bills/utility_bills.db`, `books_library/books_library.db` | база данных (`db`) | проверка — `<команда> --dry-run` (`system_monitor.sh --migrate-db`, `music_downloader.py --migrate-db`, `utility_bills.sh --migrate-db`, `books_library/books_library.py --migrate-db`): строка `[dry-run] будет:` — база отсутствует или устарела (ВНИМАНИЕ), иначе OK со «схема vN»; исправление — `<команда>` от пользователя; нет исполняемого файла — ВНИМАНИЕ, при исправлении «не создана: нет …» |
-| `llamactl`, `llamactl-tray`, `llamactl-tray.desktop`, `llama-server.service`, `llama-fim.service` | ссылки, автозапуск, сервисы | только если есть каталог `LLAMA_PREFIX` (из `conf/check_mytasks.conf`, иначе из `conf/llamactl.conf`, иначе `/opt/llama.cpp`) |
+| `strata.service`, `stratactl` | user-юнит, ссылка | движок Strata: `strata.service` на 127.0.0.1:8083 (если есть `~/.local/src/strata/build-q4lite/strata`); ссылка `~/.local/bin/stratactl` — если есть каталог `~/.local/src/strata` |
 
 Шаблоны юнитов и автозапуска лежат в `systemd/` (`systemd/*.service|timer` — системные, `systemd/user/` — пользовательские, `systemd/autostart/` — XDG autostart) и содержат плейсхолдер `@MYTASKS_DIR@`; установленный файл, отличающийся от отрисованного шаблона (старая версия или другой каталог), отмечается «отличается» и предлагается к обновлению. Порядок между заданиями задан `After=`: `sources.service` начинается после `music-downloader.service`, `check-backups.service` — после `sources.service` (действует и когда оба таймера догоняют пропуск сразу после загрузки). Таймеры включаются с `--now`, сервисы входа в сеанс — только `enable`.
 
@@ -435,9 +435,9 @@ journalctl --user -u check-backups.service -n 20
 - обязательные: запрет сна (`/etc/systemd/sleep.conf.d/no-sleep.conf`); zram (проверка `swap:zram`; пакет `zram-generator` и `/etc/systemd/zram-generator.conf`, если у дистрибутива нет своей настройки);
 - рекомендуемые: `fstrim.timer`; выключенный `btrfs-trim.timer` (корень на Btrfs); выключенный `cronie`; `paccache.timer` с override `paccache -k 1` / `-uk0`; `ParallelDownloads = 10` (Arch).
 
-**Повышение прав** (обновление системы, системные юниты, пакеты): `SUDO_CMD="auto"` — `sudo -A` при заданном `SUDO_ASKPASS`, иначе `pkexec` в графическом сеансе, иначе `sudo` в терминале. Скрипт перезапускает сам себя с внутренними командами `__root-update`, `__root-install-units`, `__root-install-file`, `__root-enable`, `__root-linger`, `__root-pkg` — один запрос пароля на действие; эти вызовы логов не пишут. Root-шаги разбираются до пользовательского конфига и проверяют аргументы (пакеты — из `DEPS`, юниты и файлы — из `JOBS`, каталоги назначения принадлежат root, linger — только для вызвавшего пользователя). Root-копии (`root-file`: `system_monitor.sh`, его конфиг, `llamactl-root`) ставятся в `ROOT_LIB_DIR` (`/usr/local/lib/mytasks`) и `ROOT_CONF_DIR` (`/etc/mytasks`); сам `check_mytasks.sh` запускается от root из домашнего каталога, как `sudo make install` — это осознанный компромисс. Подробности и порядок обновления root-копий — в разделе `llamactl` и в `ai-md/AI.md`.
+**Повышение прав** (обновление системы, системные юниты, пакеты): `SUDO_CMD="auto"` — `sudo -A` при заданном `SUDO_ASKPASS`, иначе `pkexec` в графическом сеансе, иначе `sudo` в терминале. Скрипт перезапускает сам себя с внутренними командами `__root-update`, `__root-install-units`, `__root-install-file`, `__root-enable`, `__root-linger`, `__root-pkg` — один запрос пароля на действие; эти вызовы логов не пишут. Root-шаги разбираются до пользовательского конфига и проверяют аргументы (пакеты — из `DEPS`, юниты и файлы — из `JOBS`, каталоги назначения принадлежат root, linger — только для вызвавшего пользователя). Root-копии (`root-file`: `system_monitor.sh` и его конфиг) ставятся в `ROOT_LIB_DIR` (`/usr/local/lib/mytasks`) и `ROOT_CONF_DIR` (`/etc/mytasks`); сам `check_mytasks.sh` запускается от root из домашнего каталога, как `sudo make install` — это осознанный компромисс. Правила обновления root-копий — в `ai-md/AI.md`.
 
-**Конфигурация:** `conf/check_mytasks.conf` (пример `conf/check_mytasks.conf.example`, создаётся мастером): `MYTASKS_DIR`, `LLAMA_PREFIX`, `OS_FAMILY` (пусто — автоопределение), `SUDO_CMD`, `UI` (`auto`/`kdialog`/`tty`/`none`), каталоги `SYSTEM_UNIT_DIR`, `ROOT_LIB_DIR` (`/usr/local/lib/mytasks`, root-копии скриптов; подставляется в `@ROOT_LIB_DIR@`), `ROOT_CONF_DIR` (`/etc/mytasks`, root-копии настроек; `@ROOT_CONF_DIR@`), `USER_UNIT_DIR`, `AUTOSTART_DIR`, `BIN_DIR`, `KEEP_LOGS`, `SYSTEM_PYTHON` (пусто — `/usr/bin/python3`, где его нет — `python3` из PATH), `KERNEL_MODULES_DIR` (`/usr/lib/modules`, по нему определяется, что нужна перезагрузка после обновления ядра), параметры уведомления; при необходимости — свои массивы `JOBS` и `DEPS` (формат описан в начале скрипта). Если конфига нет, скрипт предупреждает и использует каталог запуска.
+**Конфигурация:** `conf/check_mytasks.conf` (пример `conf/check_mytasks.conf.example`, создаётся мастером): `MYTASKS_DIR`, `OS_FAMILY` (пусто — автоопределение), `SUDO_CMD`, `UI` (`auto`/`kdialog`/`tty`/`none`), каталоги `SYSTEM_UNIT_DIR`, `ROOT_LIB_DIR` (`/usr/local/lib/mytasks`, root-копии скриптов; подставляется в `@ROOT_LIB_DIR@`), `ROOT_CONF_DIR` (`/etc/mytasks`, root-копии настроек; `@ROOT_CONF_DIR@`), `USER_UNIT_DIR`, `AUTOSTART_DIR`, `BIN_DIR`, `KEEP_LOGS`, `SYSTEM_PYTHON` (пусто — `/usr/bin/python3`, где его нет — `python3` из PATH), `KERNEL_MODULES_DIR` (`/usr/lib/modules`, по нему определяется, что нужна перезагрузка после обновления ядра), параметры уведомления; при необходимости — свои массивы `JOBS` и `DEPS` (формат описан в начале скрипта). Если конфига нет, скрипт предупреждает и использует каталог запуска.
 
 **Коды возврата:** `0` — всё на месте, `1` — есть незапущенные или не прописанные задания, конфиги или обязательные зависимости, `2` — ошибка аргументов.
 
@@ -685,70 +685,63 @@ sudo ./hp_p1005_garuda.sh --all
 - Постоянно — `agent-skills-sync.timer` (задание `check_mytasks.sh`): через 6 мин после загрузки и раз в сутки.
 - Тесты — `tests/install_agent_skills.bats`.
 
-### `llamactl.sh` и `llamactl_tray.py`
+### `stratactl.sh` — движок Strata
 
-Управление локальным llama.cpp независимо от редакторов (Zed, VS Code и т.п.): роутер `llama-server.service` (`:8881`, пресеты `/etc/llama.cpp/models.ini`), FIM-сервер автодополнения `llama-fim.service` (`:8012`), модели в `/var/lib/llama.cpp/models`.
+Основная локальная модель — Qwen4-35B-A3B на собственном движке Strata (CUDA). Движок работает как пользовательский юнит `strata.service` с OpenAI-совместимым API на `http://127.0.0.1:8083`. Управление — `stratactl`: код в `stratactl/stratactl.sh`, общие `conf/` и `logs/` — в корне репозитория (`REPO_DIR` — каталог выше `stratactl/`). Ссылка `~/.local/bin/stratactl` создаётся `check_mytasks.sh` (задание `link`), если есть каталог `~/.local/src/strata`.
 
-**`llamactl/llamactl.sh`** — консольная утилита (ссылка `~/.local/bin/llamactl` ведёт на `llamactl/llamactl.sh`). Утилита вынесена в подкаталог `llamactl/` (вместе с `llamactl_tray.py` и `llamactl_status.py`); общие `conf/llamactl.conf`, `logs/` и `state/` остаются в корне репозитория, а каталог корня задаётся переменной `REPO_DIR` (каталог выше `llamactl/`). Без аргументов в терминале открывает интерактивное меню.
+**Где что лежит на этой машине:**
+- исходники и сборки — `~/.local/src/strata` (движок — `build-q4lite/strata`, vision — `build-vision/`);
+- данные модели — `/var/lib/strata/qwen4`, конфиг движка — `/var/lib/strata/qwen4/strata-qwen4.json` (секция `.args` с флагами запуска);
+- юнит — `strata.service` (`systemctl --user`, привилегии не нужны), адрес API — `127.0.0.1:8083`, модель — `qwen4-35b-a3b-strata`.
+
+**Команды** (`stratactl help`; `-n`/`--dry-run` — только план `[dry-run] будет: …`, ставится перед командой; сначала запускать с `-n`):
 
 | Команда | Что делает |
 |---|---|
-| `status [--json]` | сервисы, модели и их состояние, VRAM/RAM, процессы на GPU, сторонние `llama-server` |
-| `models`, `load М`, `unload М\|all` | список моделей; загрузка с прогрессом по VRAM; выгрузка с ожиданием освобождения памяти |
-| `free-vram` | выгрузить все модели и остановить FIM (освободить видеопамять, например под игру) |
-| `start\|stop\|restart [server\|fim\|all]`, `logs [server\|fim] [-f] [-n N]` | сервисы (с ожиданием `/health`) и их журнал |
-| `doctor` | проверка сервисов, API, файлов моделей из пресетов, сторонних `llama-server`, кешей `~/.cache/huggingface`, места на диске; код `1` — есть проблемы |
-| `kill-foreign` | завершить сторонние `llama-server`/`llama serve` (например, встроенные env `llama-vscode`) |
-| `preset list\|show М\|set М КЛЮЧ ЗНАЧ\|unset М КЛЮЧ\|edit` | правка пресетов: показ diff, резервная копия `models.ini.bak-*`, перечитывание роутера через `GET /models?reload=1` без перезапуска, откат при сбое; `edit` не применяет правку, если `models.ini` изменился, пока был открыт редактор (временный файл с правкой остаётся) |
-| `fit М [ОКНО]` | раскладка слоёв и экспертов MoE по GPU/CPU (`llama-fit-params`) с учётом занятой VRAM |
-| `add РЕПО ФАЙЛ.gguf [--name] [--mmproj] [--ctx]` | загрузка с Hugging Face на SSD с докачкой, прогрессом и проверкой sha256 (без sha256 — отказ; `--no-verify` — скачать без проверки; размер сверяется), новая секция пресета (дописывается к `models.ini` после загрузки, поэтому правки, сделанные за время загрузки, сохраняются) |
-| `remove М [--delete-files]` | убрать модель из пресетов (и удалить её файлы внутри `MODELS_DIR`) |
-| `bench [М]` | замер скорости генерации и обработки промпта |
-| `update [--ref ТЕГ\|SHA] [--bench] [--force]` | `git fetch` исходников; без `--ref` — последний тег `bNNNN` (`LLAMA_REF`), сборка как dev; точный тег `vX.Y.Z` собирается как релиз без суффикса `-dev`; сборка с CUDA (`sm_86`, RPATH `$ORIGIN/../lib`), установка в `/opt/llama.cpp.new`, проверка, замена с сохранением прежней версии в `/opt/llama.cpp.prev`, перезапуск сервисов и автоматический откат, если они не ответили |
+| `status [--json]` | юнит, API, модель, движок, VRAM/RAM, версия, vision |
+| `start\|stop\|restart` | `systemctl --user`; `start`/`restart` ждут API (`HEALTH_TIMEOUT_SECS`) |
+| `logs [-f] [-n N]`, `logs engine [-f] [-n N]` | журнал юнита (`journalctl --user`) или файл лога движка из конфига |
+| `doctor` | проверка юнита, API, конфига, путей, порта, RAM и процессов; код `1` — есть проблемы |
+| `config show` | печать конфига движка |
+| `config set-arg ФЛАГ ЗНАЧЕНИЕ`, `config unset-arg ФЛАГ` | правка флагов в `.args` (пустое значение — только флаг); перед записью — резервная копия `.bak-ГГГГММДД-ЧЧММСС`, вступает после `restart` |
+| `config edit` | правка конфига в редакторе с проверкой JSON |
+| `vision on\|off` | включить/выключить vision (секция `.vision` ↔ `.vision_disabled`, флаг `--vision`) |
+| `bench` | замер скорости генерации (`stratactl/strata_bench.py`) |
+| `update [--ref ТЕГ\|SHA] [--bench] [--force]` | `git fetch` исходников, `pip` (если изменились зависимости), сборка движка и vision, замена каталогов с откатом; без `--ref` — `STRATA_REF` (`latest-tag`) |
+| `menu`, `help` | интерактивное меню (без команды в терминале), справка |
 
-**Статус** (`status`, `status --json`) собирает `llamactl_status.py` — только стандартная библиотека Python: роутер и FIM опрашиваются по HTTP, процессы, пользователи и память читаются из `/proc`, место — через `statvfs`, VRAM и процессы на GPU — напрямую из библиотеки драйвера NVML (`libnvidia-ml.so.1`, без неё — `nvidia-smi`; `LLAMACTL_NO_NVML=1` отключает NVML). Внешний процесс один — `systemctl is-active` на оба юнита. Опрос стоит ~20 мс CPU (трей опрашивает каждые 5 с). `llamactl_status.py` можно запускать и отдельно (`--conf`, `--router-url` и т.п., `--proc` — корень procfs для тестов, `-n/--dry-run` принимается — скрипт только читает).
+Опции: `--json` — машиночитаемый вывод (`status`).
 
-Root-шаги (установка пресета, откат пресета, замена сборки) идут только через `sudo -A` (графическое окно пароля) root-хелпера `llamactl-root` (`ROOT_HELPER`): `install-preset`, `restore-preset`, `swap-install`; не больше одного запроса пароля на действие. Хелпер ставит `check_mytasks.sh` копией `llamactl/llamactl-root.sh` (root:root) в `/usr/local/lib/mytasks/llamactl-root`; файлы пользователя он читает с его правами, из сборки копирует только `bin/` и `lib/`. Пути — зашитые или из `/etc/mytasks/llamactl-root.conf` (root-конфиг, не выполняется). После обновления запустите `check_mytasks.sh` и согласитесь обновить root-копии; до этого `llamactl` откажет в root-шагах с подсказкой.
+**Конфиг:** `conf/stratactl.conf` (пример — `conf/stratactl.conf.example`, создаётся мастером `check_mytasks.sh`): адрес API (`STRATA_URL`), юнит (`STRATA_UNIT`), каталог исходников (`STRATA_SRC`), конфиг движка (`STRATA_CONFIG`), геометрия сборки (`STRATA_GEOMETRY=q4_lite`), ref обновления (`STRATA_REF`), тайм-аут проверки запуска (`HEALTH_TIMEOUT_SECS`), число резервных копий конфига движка (`CONFIG_BACKUP_KEEP`, по умолчанию 10).
 
-**Параллельные правки пресетов.** Все записи `models.ini` (`add`, `remove`, `preset set/unset/edit`, в том числе из меню и трея) идут под эксклюзивной блокировкой `flock` на `PRESET_LOCK_FILE`: новая версия файла строится из текущего содержимого и устанавливается внутри одной блокировки, второй вызов ждёт до `PRESET_LOCK_TIMEOUT_SECS` (600 с). `add` берёт блокировку только после загрузки модели, поэтому `preset set` во время многоминутной загрузки не ждёт и не теряется. В dry-run блокировка не берётся.
+**Трей:** `stratactl/stratactl_tray.py` — значок Strata в системном трее (PyQt6 в системном Python, команда `stratactl-tray` в `~/.local/bin`, автозапуск — `systemd/autostart/stratactl-tray.desktop`, копируется в `~/.config/autostart/` мастером `check_mytasks.sh`). Цвет значка и подсказка (модель, VRAM, RAM, версия) берутся из `stratactl status --json` раз в 10 с в фоновом потоке. Меню: строки состояния; запустить, остановить, перезапустить (в фоне, с уведомлением о результате); изображения (vision, флажок — после перезапуска); открыть веб-чат `http://127.0.0.1:8083`; проверка (`doctor`), логи, замер скорости и обновление — в терминале (`STRATACTL_TERMINAL`, по умолчанию `konsole --hold -e`); выход. Проверка без графики: `stratactl_tray.py --print-menu [--status-file FILE]`.
 
-**Режим dry-run:** `-n, --dry-run` (до имени команды; `--dry-run` — в любом месте) — статус, проверки, `diff` пресета и сведения с Hugging Face/`git ls-remote` получаются как обычно, но ничего не загружается/выгружается, не скачивается, не правится и не перезапускается: печатаются строки `[dry-run] будет: …`, в лог пишутся события `dry_<event>`.
+**Клиенты:**
+- Zed — провайдер `openai_compatible` с именем «Strata», адрес `http://127.0.0.1:8083/v1`;
+- VS Code — расширение `llama-vscode` (только имя расширения): чат и инструменты → `http://127.0.0.1:8083`;
+- автодополнения (FIM) нет: отдельного FIM-сервера больше не существует.
 
-**`llamactl_tray.py`** — иконка в трее KDE (Python с PyQt6, шебанг `/usr/bin/env python3`; если у найденного `python3` нет PyQt6, например активен venv, трей перезапускается системным `/usr/bin/python3`), обёртка над `llamactl.sh`: статус каждые 5 с получает модулем `llamactl_status.py` в фоновом потоке, не запуская `llamactl.sh`; цвет — серый (остановлен), синий (ожидает), жёлтый (загрузка), зелёный (модель загружена), оранжевый (проблемы: FIM не работает, сторонние `llama-server`); подсказка — модель, VRAM, свободная RAM. Меню: модели (загрузить/выгрузить), освободить VRAM, сервисы, логи, проверка, пресеты (редактор, fit, замер), добавление модели с Hugging Face, обновление llama.cpp, консольное меню. Быстрые действия — в фоне с уведомлением, долгие и интерактивные — в терминале (`konsole --hold -e`, переопределяется `--terminal` или `LLAMACTL_TERMINAL`). Щелчок по иконке открывает веб-чат роутера. Автозапуск — `~/.config/autostart/llamactl-tray.desktop` (шаблон `systemd/autostart/llamactl-tray.desktop`, в нём `Exec=@MYTASKS_DIR@/llamactl/llamactl_tray.py`; его и ссылки `~/.local/bin/llamactl`, `~/.local/bin/llamactl-tray` создаёт `check_mytasks.sh`, если есть каталог установки llama.cpp), пункт меню — `~/.local/share/applications/llamactl-tray.desktop`. `--dry-run` передаёт режим всем действиям; `--print-menu [--status-file F]` печатает состояние и меню без графики.
-
-**Конфигурация:** `conf/llamactl.conf` (пример — `conf/llamactl.conf.example`): адреса роутера и FIM, юниты и пользователь сервисов, пути пресетов, моделей, установки и исходников, архитектура CUDA, число потоков сборки, модель для замера, тайм-ауты, команда `sudo`, файл и тайм-аут блокировки пресетов (`PRESET_LOCK_FILE`, `PRESET_LOCK_TIMEOUT_SECS`), путь root-хелпера (`ROOT_HELPER`, по умолчанию `/usr/local/lib/mytasks/llamactl-root`) и что ставит `update` без `--ref` (`LLAMA_REF`, по умолчанию `latest-tag`).
-
-**Использование:**
+**Сборка движка** (только геометрия `q4_lite`, CUDA sm_86):
 ```sh
-llamactl                         # интерактивное меню
-llamactl status
-llamactl load qwen4-35b-a3b
-llamactl free-vram
-llamactl -n preset set deepseek-v4-pro-qwen3.5-9b ctx-size 49152   # сначала план
-llamactl preset set deepseek-v4-pro-qwen3.5-9b ctx-size 49152
-llamactl add unsloth/Qwen3.5-4B-GGUF Qwen3.5-4B-Q4_K_M.gguf --mmproj mmproj-F16.gguf
-llamactl -n update --bench && llamactl update --bench
+cmake -S engine -B build-q4lite -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_CUDA=ON -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_BUILD_TESTS=OFF -DCMAKE_CUDA_ARCHITECTURES=86 -DSTRATA_GEOMETRY=q4_lite
+cmake --build build-q4lite --target strata -j14
+cmake -S terminal/tools/vision -B build-vision -DSTRATA_PORTABLE=OFF
+cmake --build build-vision --target strata-vision -j14
 ```
+(Каталоги относительно `~/.local/src/strata`. Обычно это делает `stratactl update`.)
 
-#### Модель `auto`: выбор модели по языку (`llama_lang_router.py`)
+**Подготовка модели.** Исходный GGUF — `unsloth/Qwen4-35B-A3B-GGUF`, квантование `UD-IQ4_XS`; второй шард передаётся как `--ple-gguf`. Порядок преобразования:
+1. `qwen4_split_gguf.py` → trunk40;
+2. `iq_pack.py --compat-bf16`;
+3. `make_profile.py --no-base --n-layer 40 --n-expert 256`;
+4. `mtp_qwen4_rt.py --experts iq4_nl --strip-unused-embd`.
 
-Роутер llama.cpp сам не выбирает модель по языку, поэтому перед ним работает
-прокси `llamactl/llama_lang_router.py` (только stdlib) — пользовательская служба
-`llama-lang-router.service` (ставит `check_mytasks.sh`) на `http://127.0.0.1:8081`.
-Через него доступны тот же веб-интерфейс и OpenAI-совместимый API, а в списке
-моделей появляется `auto`:
+После `update` файлы модели могут потребовать пересборки: проверяйте `stratactl doctor`.
 
-- запрос с моделью `auto` (или без `model`) уходит в `qwen3.5-9b-kazakh`, если
-  последнее сообщение пользователя написано по-казахски (казахских букв
-  ә ғ қ ң ө ұ ү һ і не меньше 3 % кириллицы), иначе — в `qwen4-35b-a3b`;
-- явно выбранная модель не меняется, прочие запросы передаются как есть;
-  `auto` в других запросах (`?model=auto`, загрузка модели) означает модель по умолчанию.
-
-Модели и порты меняются переменными `LANG_ROUTER_LISTEN`, `LANG_ROUTER_UPSTREAM`,
-`LANG_ROUTER_KK_MODEL`, `LANG_ROUTER_DEFAULT_MODEL`
-(`systemctl --user edit llama-lang-router.service`, раздел `[Service]`, строки
-`Environment=…`). Журнал маршрутизации:
-`journalctl --user -u llama-lang-router -f`.
+**Замеры** (Ryzen 7 5800X, RTX 3060 Ti 8 ГБ, 31 ГБ RAM):
+- генерация: Strata — 88 ток/с (код) и 84 ток/с (текст); прежний llama.cpp — 44 и 40 ток/с;
+- промпт 17 тыс. токенов: первый токен через 8,9 с (у llama.cpp было 58 с);
+- память: VRAM 6,3 ГБ, RAM около 19 ГБ.
 
 ---
 
@@ -982,9 +975,8 @@ python3 books_library/books_library.py serve                         # веб-и
 | `delete_by_ext.sh` | `find` |
 | `getip.sh` | `curl` |
 | `hp_p1005_garuda.sh` | Arch/Garuda, `pacman`, `lsusb`, `systemctl`, CUPS (`lp`), `system-config-printer` |
-| `llamactl/llamactl.sh` | Bash, `python3` (статус через `llamactl_status.py`), `curl`, `jq`, `flock` (util-linux), `systemctl`, `journalctl`, `sudo -A` (askpass); опц.: `nvidia-smi`, `git`+`cmake`+CUDA (`update`), `sha256sum` (`add`) |
-| `llamactl/llamactl_status.py` | Python 3 (только стандартная библиотека), `systemctl`; опц.: драйвер NVIDIA (`libnvidia-ml.so.1`) или `nvidia-smi` |
-| `llamactl/llamactl_tray.py` | Python 3 + PyQt6, `llamactl_status.py`, `llamactl.sh`; опц.: `konsole`, `xdg-open` |
+| `stratactl/stratactl.sh` | Bash, `systemctl`, `journalctl`, `curl`, `jq`; опц.: `nvidia-smi` (VRAM), `git`+`cmake`+CUDA (`update`), `python3` (`bench`), `nano` (`config edit`) |
+| `stratactl/strata_bench.py` | Python 3 (только стандартная библиотека), сервер с OpenAI-совместимым API (`stratactl bench`) |
 | `books_library/books_library.py` | Python 3 (только стандартная библиотека, без venv); `djvulibre` (`ddjvu`, `djvused`, `djvutxt`) и `calibre` (`ebook-convert`) — просмотр DjVu и прочих форматов в браузере; `pandoc` и LibreOffice (`convert`, в т. ч. MHT; ставит `check_mytasks.sh`), `unrtf`, `antiword`, `catdoc`, `wvText` (запасные пути `convert`) |
 | `lowercase_ext.sh` | Bash, `find`, `mv` |
 | `music_downloader.sh` | Bash, Python 3, локальный проект `music_downloader/`; после успеха — `split_by_dash.sh` |
@@ -1004,17 +996,17 @@ python3 books_library/books_library.py serve                         # веб-и
 в `music_downloader/requirements-ci.txt`, `utility_bills/requirements-ci.txt` и `books_library/requirements-ci.txt`, которые использует только CI.
 
 Кратко: `tests/` — по Bats-файлу на актуальный корневой скрипт плюс общий
-`all_scripts_syntax.bats` (синтаксис каждого корневого `*.sh` и `llamactl/*.sh` по шебангу); внешние
+`all_scripts_syntax.bats` (синтаксис каждого корневого `*.sh` и `stratactl/*.sh` по шебангу); внешние
 команды стабируются через временный `PATH` (для `system_monitor.sh`
 настоящими остаются `sqlite3` и `jq`). CI — независимые workflow:
 `.github/workflows/bats-tests.yml` (все Bats-тесты на каждый push/PR),
-`.github/workflows/shellcheck.yml` (ShellCheck `error`+`style`+`-o all`, Ruff трея и статуса `llamactl`, синтаксис
-`bash -n`/`sh -n`, сканер небракетированных `$VAR`, `py_compile` (корневые `*.sh`/`*.py` и `llamactl/*.sh`/`llamactl/*.py`) — только
+`.github/workflows/shellcheck.yml` (ShellCheck `error`+`style`+`-o all`, Ruff `stratactl/strata_bench.py`, синтаксис
+`bash -n`/`sh -n`, сканер небракетированных `$VAR`, `py_compile` (корневые и `stratactl/*.py`) — только
 при изменении `*.sh`/`*.py`), `.github/workflows/music-downloader.yml` (Ruff и
 pytest загрузчика на Python 3.14), `.github/workflows/utility-bills.yml` (Ruff и pytest `utility_bills/`), `.github/workflows/books-library.yml` (Ruff и pytest `books_library/`) и `.github/workflows/security-scan.yml`
 (Semgrep, Trivy, OSV-Scanner, Gitleaks, CodeQL; еженедельно и на push/PR).
 
 Версии инструментов CI закреплены: `shellcheck-py==0.11.0.1` из PyPI (ставится через `pipx`), `semgrep==1.183.0`,
-bats-core — тег `v1.11.1`; ruff в `shellcheck.yml` (для `llamactl`) — `ruff==0.17.0`, в `requirements-ci.txt`
+bats-core — тег `v1.11.1`; ruff в `shellcheck.yml` (для `stratactl`) — `ruff==0.17.0`, в `requirements-ci.txt`
 загрузчика — `ruff>=0.17.0`, у `utility_bills` — `>=0.17.0,<0.18`. У всех workflows на верхнем уровне
 `permissions: contents: read`.

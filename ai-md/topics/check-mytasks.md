@@ -38,7 +38,7 @@
 
 - `conf/check_mytasks.requirements` — единый источник `JOBS`/`DEPS` (`source` и в root-шагах): меняется стек — правится он, не скрипт.
 - Машинные дополнения — `JOBS+=(…)` в `conf/check_mytasks.conf` (под root не читаются).
-- Обязательные: запрет сна и zram (llama.cpp, OCR, круглосуточные службы). Рекомендуемые: TRIM, cron выкл., paccache, `ParallelDownloads`.
+- Обязательные: запрет сна и zram (Strata, OCR, круглосуточные службы). Рекомендуемые: TRIM, cron выкл., paccache, `ParallelDownloads`.
 - GRUB, gamemode, электропитание и личные настройки ОС в источник не входят.
 
 ## Мастер и вопросы
@@ -46,7 +46,7 @@
 - `parse_example`/`write_conf`: описание — комментарии над переменной, умолчание — из примера с подстановкой; неизменённые строки копировать как есть (иначе `quote_value` экранирует `${HOME}`); массивы — по элементу на строку; файлы без переменных (`sources.conf`, JSON) — правкой текста. `cloud_backup_qnap.conf` мастером не предлагается (`CONF_WIZARD_SKIP`).
 - Вопросы `ui_yesno`/`ui_input`/`ui_text`/`ui_choice`: `zenity` → `kdialog` (у kdialog `--cancel-label`/третья кнопка работают только в `--yesnocancel`, проверено 2026-10-23) → терминал (`--ask`) → без терминала только предупреждения. `--yes` — всё обязательное без вопросов.
 - «Отмена» — только текущее окно (конфиг не создаётся, поле — по умолчанию). «Стоп» (zenity `--extra-button`, kdialog `--yesnocancel`, пункт списка, в терминале «стоп») → `STOP_RC` и `request_stop`: больше ничего не спрашивается и не меняется, печатается таблица.
-- `smart_default` — определимое на машине (`OS_FAMILY`, `CUDA_ARCH`, `BUILD_JOBS`). «Нет» запоминается на запуск (`HANDLED`, `SKIPPED_CONFS`).
+- `smart_default` — определимое на машине (`OS_FAMILY`). «Нет» запоминается на запуск (`HANDLED`, `SKIPPED_CONFS`).
 - Root-шаги — повторный запуск через `sudo -A`/`pkexec`/`sudo`: `__root-install-units`, `__root-install-file`, `__root-enable`, `__root-linger`, `__root-pkg`, `__root-update` (логи не пишутся).
 - Пользовательские службы входа — только `enable` (иначе `enable --now` ждёт oneshot с `sleep 60`); таймеры — `enable --now`.
 

@@ -1,0 +1,45 @@
+# `stratactl.sh`: движок Strata
+
+Общие правила — [AI.md](../AI.md), проект — [mytasks.md](../mytasks.md). Устройство и команды — [README.md](../../README.md), раздел `stratactl.sh`.
+
+## Управление Strata
+
+- Основная локальная модель — движок Strata: пользовательский юнит `strata.service` (`systemctl --user`), OpenAI-совместимый API на `127.0.0.1:8083`, данные `/var/lib/strata/qwen4`, исходники `~/.local/src/strata`. Автодополнения (FIM) нет.
+- Ссылка `~/.local/bin/stratactl` ведёт на `stratactl/stratactl.sh` (задание `link` в `check_mytasks.requirements`).
+- Любые действия со Strata — через `stratactl`, сначала с `-n`/`--dry-run` (план `[dry-run] будет: …`), а не ручными `curl`, `systemctl` или правкой JSON.
+- Root не нужен: юнит пользовательский, `stratactl` не вызывает `sudo`. Правило sudoers для юнита не предлагать.
+- Ожидание готовности: во время запуска `systemctl --user is-active strata.service` возвращает `activating`, а не `active`. Ожидание (`start`/`restart`, `HEALTH_TIMEOUT_SECS`) должно ждать `active` и ответа API, а не считать `activating` ошибкой или готовностью.
+
+## Конфиг движка
+
+- Флаги и секции конфига (`STRATA_CONFIG`, `strata-qwen4.json`) меняются только командами `config set-arg`, `config unset-arg`, `config edit` и `vision on|off`.
+- Запись атомарная: временный файл в том же каталоге и замена; перед записью — резервная копия `.bak-ГГГГММДД-ЧЧММСС`. Изменение вступает после `restart`.
+- Перед записью `stratactl` проверяет JSON конфига (`jq empty`); некорректный конфиг — отказ с сообщением.
+- Резервные копии `.bak-*` ротируются: остаются `CONFIG_BACKUP_KEEP` самых новых (по умолчанию 10).
+- `vision off` запоминает позицию `--vision` в `.args` (`vision_disabled_args_index`); `vision on` возвращает флаг на то же место.
+
+## Сборка
+
+- Движок собирается только с геометрией `q4_lite` (`-DSTRATA_GEOMETRY=q4_lite`), CUDA `sm_86`. Другую геометрию не собирать без решения пользователя.
+- vision — отдельная сборка `build-vision` (`-DSTRATA_PORTABLE=OFF`).
+- `update` ставит новые исходники с заменой каталогов и откатом при неудаче; без `--ref` берётся `STRATA_REF` (по умолчанию `latest-tag`).
+- Откат `update` не откатывает Python-зависимости: если `terminal/requirements.txt` менялся и `pip` уже ставил пакеты, `update` печатает предупреждение. При проблемах — `.venv/bin/pip install -r terminal/requirements.txt`.
+
+## Модель после обновления
+
+- После `update` файлы модели могут потребовать пересборки (версия формата движка). Проверять `stratactl doctor`; при сбое — подготовка по порядку из README (`qwen4_split_gguf.py` → `iq_pack.py` → `make_profile.py` → `mtp_qwen4_rt.py`).
+- Замер скорости — `stratactl bench` (`stratactl/strata_bench.py`); результаты сравнивать с замерами, зафиксированными в README, на этом железе.
+
+## Трей (`stratactl_tray.py`)
+
+- Ссылка `~/.local/bin/stratactl-tray` ведёт на `stratactl/stratactl_tray.py` (задание `link`), автозапуск — `~/.config/autostart/stratactl-tray.desktop` (задание `autostart`, шаблон `systemd/autostart/stratactl-tray.desktop`).
+- Шебанг `/usr/bin/env python3`. Если у найденного python3 нет PyQt6 (например, активен venv), трей перезапускается через `os.execv` системного `/usr/bin/python3`. PyQt6 импортируется только в графическом режиме.
+- Состояние — только из `stratactl status --json` (вызов по пути рядом с файлом трея, `stratactl.sh`, списком аргументов, без `shell=True`, тайм-аут 15 с). Опрос раз в 10 с в фоновом потоке; результат передаётся в главный поток сигналом Qt.
+- `--print-menu [--status-file FILE]` печатает состояние и меню без графики (тесты — `tests/stratactl_tray.bats`).
+- Быстрые действия (`start`, `stop`, `restart`, `vision`) — в фоне с уведомлением; долгие и интерактивные (`doctor`, `logs -f`, `bench`, `update`) — в терминале `STRATACTL_TERMINAL` (по умолчанию `konsole --hold -e`).
+- Веб-чат открывается по зашитому адресу `http://127.0.0.1:8083`, адрес из статуса не берётся.
+
+## Код
+
+- Тесты и линтеры локально не запускаются (проверяет CI); локально — только `bash -n` для изменённого shell-файла.
+- Скрипт держится правил `mytasks.md` (shellcheck `-o all`, без подавлений; SC2312 — реструктуризацией).

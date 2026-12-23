@@ -593,23 +593,13 @@ health_log() {  # $1 — время последней записи (date -d), $
   [[ "$output" == *"не требуется"* ]]
 }
 
-@test "LLAMA_PREFIX из конфига: условие path:@LLAMA_PREFIX@ включает задания llama.cpp" {
-  write_conf '"link|demo-link|demo.sh|path:@LLAMA_PREFIX@|Демо-ссылка"' ""
-  printf 'LLAMA_PREFIX="%s"\n' "$TMP_DIR/llama" >> "$WORK/conf/check_mytasks.conf"
+@test "условие path:@HOME@/… раскрывает домашний каталог" {
+  write_conf '"link|demo-link|demo.sh|path:@HOME@/strata-src|Демо-ссылка"' ""
   run "$WORK/check_mytasks.sh" --status
-  [[ "$output" == *"не требуется"* ]]
   [ "$status" -eq 0 ]
+  [[ "$output" == *"не требуется"* ]]
 
-  mkdir -p "$TMP_DIR/llama"
-  run "$WORK/check_mytasks.sh" --status
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"demo-link"*"ВНИМАНИЕ"* ]]
-}
-
-@test "LLAMA_PREFIX берётся из conf/llamactl.conf, если не задан в check_mytasks.conf" {
-  write_conf '"link|demo-link|demo.sh|path:@LLAMA_PREFIX@|Демо-ссылка"' ""
-  mkdir -p "$TMP_DIR/llama-from-llamactl"
-  printf 'LLAMA_PREFIX="%s"\n' "$TMP_DIR/llama-from-llamactl" > "$WORK/conf/llamactl.conf"
+  mkdir -p "$HOME/strata-src"
   run "$WORK/check_mytasks.sh" --status
   [ "$status" -eq 1 ]
   [[ "$output" == *"demo-link"*"ВНИМАНИЕ"* ]]

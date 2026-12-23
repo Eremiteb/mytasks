@@ -1,0 +1,37 @@
+# Конфигурация stratactl.sh.
+# Скопируйте в conf/stratactl.conf и измените нужное; файл подключается как shell.
+# Все значения ниже совпадают со встроенными по умолчанию.
+
+# API движка (OpenAI-совместимый, только 127.0.0.1)
+STRATA_URL="http://127.0.0.1:8083"
+
+# Пользовательский systemd-юнит (systemctl --user)
+STRATA_UNIT="strata.service"
+
+# Исходники Strata (git-клон) и каталоги сборок внутри них
+STRATA_SRC="${HOME}/.local/src/strata"
+ENGINE_BUILD_DIR="build-q4lite"
+VISION_BUILD_DIR="build-vision"
+
+# Конфиг движка: аргументы strata, токенизатор, имя модели, секция vision.
+# Пути моделей берутся только отсюда, в коде их нет.
+STRATA_CONFIG="/var/lib/strata/qwen4/strata-qwen4.json"
+
+# Геометрия и архитектура CUDA для сборки, число потоков
+STRATA_GEOMETRY="q4_lite"
+CUDA_ARCH="86"
+BUILD_JOBS="14"
+
+# Что ставит `update` без --ref: latest-tag — последний тег vX.Y.Z из origin;
+# иначе имя тега (v1.2.3) или полный SHA коммита (40 знаков)
+STRATA_REF="latest-tag"
+
+# Тайм-ауты, секунды: ожидание API после start/restart; замер скорости
+HEALTH_TIMEOUT_SECS="600"
+BENCH_TIMEOUT_SECS="1200"
+
+# Сколько JSONL-логов stratactl хранить в logs/
+LOG_KEEP="10"
+
+# Сколько самых новых резервных копий конфига движка (.bak-ГГГГММДД-ЧЧММСС) хранить
+CONFIG_BACKUP_KEEP="10"

@@ -27,10 +27,6 @@ SUDO_CMD="auto"
 # чистым pacman -Syu — no
 GARUDA_UPDATE="auto"
 
-# Каталог установки llama.cpp: по нему определяется, нужны ли на этой машине llamactl, значок в
-# трее и сервисы llama.cpp. Пусто — берётся LLAMA_PREFIX из conf/llamactl.conf, иначе /opt/llama.cpp
-LLAMA_PREFIX=""
-
 # Окна вопросов: auto — zenity (кнопки «Отмена» и «Стоп» во всех окнах), без
 # него kdialog («Стоп» в вопросах и пунктом списка), без графики — терминал;
 # kdialog — всегда kdialog; tty — только терминал; none — без вопросов.
@@ -39,7 +35,7 @@ UI="auto"
 # Каталог системных юнитов systemd
 SYSTEM_UNIT_DIR="/etc/systemd/system"
 
-# Каталог root-копий скриптов (system_monitor.sh, root-хелпер llamactl-root):
+# Каталог root-копий скриптов (system_monitor.sh):
 # их запускают системные юниты и sudo, поэтому они лежат вне домашнего
 # каталога, принадлежат root и не доступны пользователю на запись.
 # Подставляется вместо @ROOT_LIB_DIR@ в системные юниты. Каталог (и все
@@ -57,7 +53,7 @@ USER_UNIT_DIR="@HOME@/.config/systemd/user"
 # Каталог автозапуска графического сеанса (XDG autostart)
 AUTOSTART_DIR="@HOME@/.config/autostart"
 
-# Каталог для команд-ссылок (llamactl и т.п.)
+# Каталог для команд-ссылок (stratactl и т.п.)
 BIN_DIR="@HOME@/.local/bin"
 
 # Системный Python для проверки модулей зависимостей (py:...). Пусто —
