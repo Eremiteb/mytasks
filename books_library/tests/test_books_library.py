@@ -5176,8 +5176,9 @@ def test_scan_keeps_history_of_folder_renamed_outside(scanned: dict[str, Any], b
     with closing(bl.connect(scanned["db_path"])) as conn:
         assert conn.execute("SELECT status FROM marks WHERE path=?", (new,)).fetchone()[0] == "read"
         assert (old, new) in [tuple(r) for r in conn.execute("SELECT path, new_path FROM edit_log")]
-        assert [tuple(r) for r in conn.execute("SELECT a, b, status FROM author_variants")] == [
-            ("Иванов Иван Иванович", "Сидоров Сергей", "different")]
+        assert [tuple(r) for r in conn.execute("SELECT a, b, status, target FROM author_variants ORDER BY a, b")] == [
+            ("Иванов Иван", "Иванов Иван Иванович", "merged", "Иванов Иван Иванович"),  # само переименование
+            ("Иванов Иван Иванович", "Сидоров Сергей", "different", "")]
 
 
 def test_scan_matches_copy_with_new_mtime_by_name(scanned: dict[str, Any], books_dir: Path) -> None:
