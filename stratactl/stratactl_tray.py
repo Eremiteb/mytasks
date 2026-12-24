@@ -27,6 +27,7 @@ import shlex
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -36,6 +37,7 @@ SYSTEM_PYTHON = "/usr/bin/python3"
 WEB_CHAT_URL = "http://127.0.0.1:8083"
 POLL_SECONDS = 10
 STATUS_TIMEOUT_SECS = 15
+TRAY_WAIT_S = 120  # сколько ждать появления трея после входа в сеанс
 DEFAULT_TERMINAL = "konsole --hold -e"
 GIB = 1024 ** 3
 
@@ -234,9 +236,13 @@ def run_gui(dry_run: bool) -> int:
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName("stratactl-tray")
-    if not QSystemTrayIcon.isSystemTrayAvailable():
-        print("Системный трей недоступен", file=sys.stderr)
-        return 1
+    # При входе в сеанс автозапуск опережает панель: трей появляется через секунды, поэтому ждём, а не выходим.
+    deadline = time.monotonic() + TRAY_WAIT_S
+    while not QSystemTrayIcon.isSystemTrayAvailable():
+        if time.monotonic() >= deadline:
+            print(f"Системный трей недоступен ({TRAY_WAIT_S} с ожидания)", file=sys.stderr)
+            return 1
+        time.sleep(1)
 
     def make_icon(state: str) -> QIcon:
         pm = QPixmap(64, 64)
