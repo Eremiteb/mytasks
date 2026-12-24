@@ -22,6 +22,7 @@ setup() {
   mkdir -p "$WORK_DIR/conf" "$WORK_DIR/stratactl" "$STUB_DIR" "$TMP_DIR/cfg" "$TMP_DIR/model" \
     "$SRC/build-q4lite" "$SRC/build-vision/bin" "$SRC/engine" "$SRC/terminal/tools/vision" "$SRC/.venv/bin"
   cp "$REPO_ROOT/stratactl/stratactl.sh" "$REPO_ROOT/stratactl/strata_bench.py" "$WORK_DIR/stratactl/"
+  cp -r "$REPO_ROOT/stratactl/jq" "$WORK_DIR/stratactl/"
   chmod +x "$WORK_DIR/stratactl/stratactl.sh"
   : > "$CALLS"
   echo active > "$UNIT_STATE"

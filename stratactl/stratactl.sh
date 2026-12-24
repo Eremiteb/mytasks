@@ -20,6 +20,8 @@ SCRIPT_PATH="$(readlink -f -- "$0")"
 SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
 # Код — в подкаталоге stratactl/, а conf/ и logs/ общие и лежат в корне репозитория
 REPO_DIR="$(dirname -- "${SCRIPT_DIR}")"
+# jq-фильтры правок конфига и doctor — файлы рядом с этим скриптом (путь через readlink -f)
+JQ_DIR="${SCRIPT_DIR}/jq"
 CONF_DIR="${REPO_DIR}/conf"
 CONF_FILE="${CONF_DIR}/stratactl.conf"
 LOG_DIR="${MYTASKS_LOG_DIR:-${REPO_DIR}/logs}"
@@ -490,15 +492,7 @@ cmd_doctor() {
     fi
 
     # Пути из конфига: исполняемые и данные; значения после флагов из .args
-    items="$(jq -r '
-        (.args // []) as $a
-        | [ ["exe", .exe], ["tokenizer", .tokenizer] ]
-          + (if has("vision") then [["vision.exe", .vision.exe], ["vision.mmproj", .vision.mmproj], ["vision.model", .vision.model]] else [] end)
-          + [ ["--pack", "--native", "--native-dense-gguf", "--ple-gguf", "--expert-profile", "--mtp"][] as $f
-              | ([ $a | keys[] | select($a[.] == $f) ] | first) as $i
-              | select($i != null)
-              | [$f, ($a[$i + 1] // "")] ]
-        | .[] | "\(.[0])\t\(.[1] // "")"' "${STRATA_CONFIG}")"
+    items="$(jq -r -f "${JQ_DIR}/config_paths.jq" "${STRATA_CONFIG}")"
     exe="$(cfg_value '.exe // ""')"
     while IFS=$'\t' read -r label p; do
         if [[ -z "${p}" ]]; then
@@ -588,56 +582,8 @@ cmd_doctor() {
 ###############################################################################
 # КОМАНДЫ: конфиг движка (запись с резервной копией, атомарно)
 ###############################################################################
-# Фильтры jq: значения передаются через env (CFG_*), не подставляются в текст.
-# Heredoc с кавычками в разделителе не раскрывает $ — переменные jq остаются как есть.
-JQ_LIB="$(cat <<'JQ'
-def tok_is_flag: type == "string" and startswith("--");
-def strip_flag($f):
-  if length == 0 then .
-  elif .[0] == $f then (.[1:] | (if length > 0 and (.[0] | tok_is_flag | not) then .[1:] else . end) | strip_flag($f))
-  else [.[0]] + (.[1:] | strip_flag($f)) end;
-JQ
-)"
-JQ_SET_ARG="$(cat <<'JQ'
-.args as $a
-| ([ $a | keys[] | select($a[.] == env.CFG_FLAG) ] | first) as $i
-| if $i == null then
-    .args = $a + (if env.CFG_HASVAL == "1" then [env.CFG_FLAG, env.CFG_VAL] else [env.CFG_FLAG] end)
-  elif env.CFG_HASVAL == "1" then
-    if ($i + 1 >= ($a | length)) or ($a[$i + 1] | tok_is_flag) then
-      .args = ($a[0:$i + 1] + [env.CFG_VAL] + $a[$i + 1:])
-    else
-      .args = ($a | .[$i + 1] = env.CFG_VAL)
-    end
-  else . end
-JQ
-)"
-JQ_UNSET_ARG='.args |= strip_flag(env.CFG_FLAG)'
-# off запоминает индекс --vision в .args (vision_disabled_args_index); on вставляет флаг на тот же
-# индекс (больше длины — в конец) и не дублирует, если --vision уже есть
-JQ_VISION_ON="$(cat <<'JQ'
-if has("vision_disabled") then
-    ((.args // []) as $a
-     | (.vision_disabled_args_index // ($a | length)) as $i
-     | .vision = .vision_disabled
-     | del(.vision_disabled, .vision_disabled_args_index)
-     | if ($a | index("--vision")) == null
-       then .args = ($a[0:$i] + ["--vision"] + $a[$i:])
-       else . end)
-  else . end
-| if ((.args // []) | any(. == "--vision")) then . else .args += ["--vision"] end
-JQ
-)"
-JQ_VISION_OFF="$(cat <<'JQ'
-if has("vision") then
-    (((.args // []) | index("--vision")) as $i
-     | .vision_disabled = .vision
-     | del(.vision)
-     | if $i == null then .
-       else .vision_disabled_args_index = $i | .args = ((.args // []) | map(select(. != "--vision"))) end)
-  else . end
-JQ
-)"
+# Фильтры jq — файлы в ${JQ_DIR} (set_arg.jq, unset_arg.jq, vision_on.jq, vision_off.jq);
+# значения передаются через env (CFG_*), не подставляются в текст. Общие функции — lib.jq.
 
 # Оставить CONFIG_BACKUP_KEEP самых новых копий ${STRATA_CONFIG}.bak-ГГГГММДД-ЧЧММСС
 prune_config_backups() {
@@ -686,12 +632,12 @@ cfg_commit() {
     info "изменения вступят после stratactl restart"
 }
 
-# Применить jq-фильтр к конфигу: результат во временный файл, затем cfg_commit
+# Применить jq-фильтр (файл в ${JQ_DIR}) к конфигу: результат во временный файл, затем cfg_commit
 cfg_apply() {
-    local desc="$1" filter="$2" new
+    local desc="$1" filter_file="$2" new
     new="$(mktemp -- "${TMPDIR:-/tmp}/stratactl-cfg.XXXXXX")"
     TMP_FILES+=("${new}")
-    jq "${JQ_LIB}${filter}" "${STRATA_CONFIG}" >"${new}" || die "jq не смог применить правку (${desc})" 1
+    jq -L "${JQ_DIR}" -f "${filter_file}" "${STRATA_CONFIG}" >"${new}" || die "jq не смог применить правку (${desc})" 1
     cfg_commit "${new}" "${desc}"
 }
 
@@ -707,7 +653,7 @@ cmd_set_arg() {
     fi
     cfg_require
     export CFG_FLAG="${flag}" CFG_VAL="${val}" CFG_HASVAL="${hasval}"
-    cfg_apply "set-arg ${flag}${val:+ ${val}}" "${JQ_SET_ARG}"
+    cfg_apply "set-arg ${flag}${val:+ ${val}}" "${JQ_DIR}/set_arg.jq"
 }
 
 cmd_unset_arg() {
@@ -716,7 +662,7 @@ cmd_unset_arg() {
     [[ "${flag}" =~ ^--[a-z0-9-]+$ ]] || die "флаг должен быть вида --имя-с-дефисами: «${flag}»" 2
     cfg_require
     export CFG_FLAG="${flag}"
-    cfg_apply "unset-arg ${flag}" "${JQ_UNSET_ARG}"
+    cfg_apply "unset-arg ${flag}" "${JQ_DIR}/unset_arg.jq"
 }
 
 cmd_config_edit() {
@@ -768,9 +714,9 @@ cmd_vision() {
             if [[ "${has_sec}" != "1" ]]; then
                 die "в конфиге нет секции vision (ни .vision, ни .vision_disabled)" 1
             fi
-            cfg_apply "vision on" "${JQ_VISION_ON}"
+            cfg_apply "vision on" "${JQ_DIR}/vision_on.jq"
             ;;
-        off) cfg_apply "vision off" "${JQ_VISION_OFF}" ;;
+        off) cfg_apply "vision off" "${JQ_DIR}/vision_off.jq" ;;
         *) die "использование: vision on|off" 2 ;;
     esac
 }
@@ -1142,7 +1088,7 @@ usage() {
   config show                  печать конфига
   config set-arg ФЛАГ ЗНАЧЕНИЕ задать значение флага в .args (пустое значение — только флаг)
   config unset-arg ФЛАГ        удалить флаг и его значение из .args
-  config edit                  правка в редакторе (\$EDITOR) с проверкой JSON
+  config edit                  правка в редакторе (переменная EDITOR) с проверкой JSON
   vision on|off                включить/выключить vision (секция .vision ↔ .vision_disabled, флаг --vision)
 Замер и обновление:
   bench                        замер скорости генерации (strata_bench.py)

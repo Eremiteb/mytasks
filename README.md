@@ -1013,6 +1013,7 @@ python3 books_library/books_library.py serve                         # веб-и
 | `hp_p1005_garuda.sh` | Arch/Garuda, `pacman`, `lsusb`, `systemctl`, CUPS (`lp`), `system-config-printer` |
 | `stratactl/stratactl.sh` | Bash, `systemctl`, `journalctl`, `curl`, `jq`; опц.: `nvidia-smi` (VRAM), `git`+`cmake`+CUDA (`update`), `python3` (`bench`), `nano` (`config edit`) |
 | `stratactl/strata_bench.py` | Python 3 (только стандартная библиотека), сервер с OpenAI-совместимым API (`stratactl bench`) |
+| `stratactl/jq/*.jq` | `jq` 1.6+; фильтры правок конфига (`config set-arg/unset-arg`, `vision`) и `doctor`, подключаются через `jq -L stratactl/jq -f` |
 | `books_library/books_library.py` | Python 3 (только стандартная библиотека, без venv); `djvulibre` (`ddjvu`, `djvused`, `djvutxt`) и `calibre` (`ebook-convert`) — просмотр DjVu и прочих форматов в браузере; `pandoc` и LibreOffice (`convert`, в т. ч. MHT; ставит `check_mytasks.sh`), `unrtf`, `antiword`, `catdoc`, `wvText` (запасные пути `convert`) |
 | `lowercase_ext.sh` | Bash, `find`, `mv` |
 | `music_downloader.sh` | Bash, Python 3, локальный проект `music_downloader/`; после успеха — `split_by_dash.sh` |

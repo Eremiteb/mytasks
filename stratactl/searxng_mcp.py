@@ -160,11 +160,13 @@ def _read_limited(response: httpx.Response) -> bytes:
 def fetch_search_json(base_url: str, params: dict[str, str]) -> dict[str, Any]:
     """Call SearXNG /search and return the decoded JSON object."""
     try:
-        with httpx.Client(timeout=REQUEST_TIMEOUT_S) as client:
-            with client.stream("GET", f"{base_url}/search", params=params) as response:
-                if response.status_code != 200:
-                    raise SearchBackendError(f"HTTP {response.status_code} from {base_url}")
-                body = _read_limited(response)
+        with (
+            httpx.Client(timeout=REQUEST_TIMEOUT_S) as client,
+            client.stream("GET", f"{base_url}/search", params=params) as response,
+        ):
+            if response.status_code != 200:
+                raise SearchBackendError(f"HTTP {response.status_code} from {base_url}")
+            body = _read_limited(response)
     except httpx.HTTPError as exc:
         raise SearchBackendError(f"request failed ({type(exc).__name__})") from exc
     try:
