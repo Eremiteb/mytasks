@@ -87,3 +87,34 @@ EOF
   [[ "$output" == *"state: fail"* ]]
   [[ "$output" == *"stratactl status не ответил"* ]]
 }
+
+@test "трей --print-menu: API отвечает, модель выгружена (loaded=false) — состояние idle, загрузка доступна" {
+  cat > "$STATUS_FILE" <<'EOF2'
+{"unit":{"name":"strata.service","active":"active","enabled":"enabled"},
+ "api":{"url":"http://127.0.0.1:8083","up":true,"loaded":false,"models":["qwen4"]},
+ "model":{"name":"qwen4","served":true,"lazy_load":true,"idle_unload_s":600},
+ "gpu":{"used_mib":1000,"total_mib":8192},"ram":{"available_bytes":1073741824},
+ "version":"strata 0.1.92","vision":true}
+EOF2
+  run python3 "$TRAY" --print-menu --status-file "$STATUS_FILE"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"state: idle"* ]]
+  [[ "$output" == *"Strata: модель выгружена, ждёт запроса"* ]]
+  [[ "$output" == *"Загрузить модель  <bg: stratactl load>"* ]]
+  [[ "$output" == *"Выгрузить модель  <disabled; bg: stratactl unload>"* ]]
+}
+
+@test "трей --print-menu: модель загружена (loaded=true) — состояние ok, выгрузка доступна" {
+  cat > "$STATUS_FILE" <<'EOF2'
+{"unit":{"name":"strata.service","active":"active","enabled":"enabled"},
+ "api":{"url":"http://127.0.0.1:8083","up":true,"loaded":true,"models":["qwen4"]},
+ "model":{"name":"qwen4","served":true},
+ "gpu":{"used_mib":7000,"total_mib":8192},"ram":{"available_bytes":1073741824},
+ "version":"strata 0.1.92","vision":false}
+EOF2
+  run python3 "$TRAY" --print-menu --status-file "$STATUS_FILE"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"state: ok"* ]]
+  [[ "$output" == *"Загрузить модель  <disabled; bg: stratactl load>"* ]]
+  [[ "$output" == *"Выгрузить модель  <bg: stratactl unload>"* ]]
+}

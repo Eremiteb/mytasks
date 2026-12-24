@@ -6,7 +6,7 @@
 версию — в подсказке. Меню: запуск, остановка и перезапуск службы, переключение
 vision, веб-чат, проверка, логи, замер скорости и обновление Strata.
 
-Быстрые действия (запуск, остановка, перезапуск, vision) выполняются в фоне с
+Быстрые действия (запуск, остановка, перезапуск, загрузка и выгрузка модели, vision) выполняются в фоне с
 уведомлением о результате; долгие и интерактивные (проверка, логи, замер,
 обновление) открываются в терминале, где виден их прогресс.
 
@@ -43,13 +43,15 @@ GIB = 1024 ** 3
 
 # Цвета иконки по состоянию
 STATE_COLORS = {
-    "ok": "#3dbb5a",        # служба активна и API отвечает
+    "ok": "#3dbb5a",        # служба активна и API отвечает, модель загружена
+    "idle": "#4a90d9",      # служба активна, модель выгружена (загрузится при запросе)
     "starting": "#e8b33d",  # служба запускается или API ещё не отвечает
     "stopped": "#8a8a8a",   # служба остановлена
     "fail": "#d9534f",      # служба в состоянии failed или stratactl не ответил
 }
 STATE_TITLES = {
     "ok": "работает",
+    "idle": "модель выгружена, ждёт запроса",
     "starting": "запускается",
     "stopped": "остановлен",
     "fail": "сбой",
@@ -93,15 +95,19 @@ def _num(value: object) -> float:
 
 
 def classify(status: dict | None) -> str:
-    """Состояние для цвета иконки: ok | starting | stopped | fail."""
+    """Состояние для цвета иконки: ok | idle | starting | stopped | fail.
+
+    idle — API отвечает, а модель выгружена (api.loaded is False); поля нет — считаем загруженной.
+    """
     if status is None:
         return "fail"
     unit = _section(status, "unit").get("active")
-    api_up = _section(status, "api").get("up") is True
+    api = _section(status, "api")
+    api_up = api.get("up") is True
     if unit == "failed":
         return "fail"
     if unit == "active" and api_up:
-        return "ok"
+        return "idle" if api.get("loaded") is False else "ok"
     if unit in ("active", "activating", "reloading", "deactivating"):
         return "starting"
     return "stopped"
@@ -145,6 +151,8 @@ def build_menu(status: dict | None, dry_run: bool = False) -> list[Item]:
     items.append(Item("", separator=True))
     items.append(Item("Запустить", action=["start"], enabled=state in ("stopped", "fail")))
     items.append(Item("Остановить", action=["stop"], enabled=state != "stopped"))
+    items.append(Item("Загрузить модель", action=["load"], enabled=state == "idle"))
+    items.append(Item("Выгрузить модель", action=["unload"], enabled=state == "ok"))
     items.append(Item("Перезапустить", action=["restart"]))
     items.append(Item("", separator=True))
     items.append(Item(

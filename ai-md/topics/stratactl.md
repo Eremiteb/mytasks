@@ -10,6 +10,13 @@
 - Root не нужен: юнит пользовательский, `stratactl` не вызывает `sudo`. Правило sudoers для юнита не предлагать.
 - Ожидание готовности: во время запуска `systemctl --user is-active strata.service` возвращает `activating`, а не `active`. Ожидание (`start`/`restart`, `HEALTH_TIMEOUT_SECS`) должно ждать `active` и ответа API, а не считать `activating` ошибкой или готовностью.
 
+## Загрузка модели по запросу
+
+- В конфиге движка `"lazy_load": true` и `"idle_unload_s": 600`: Strata стартует без модели и выгружает её после простоя. Освобождается около 22 ГБ ОЗУ и 7 ГБ VRAM; первый ответ после выгрузки ждёт загрузку (около минуты).
+- Состояние берётся из `GET /health` (поле `loaded`): `status` печатает «Модель: выгружена», `status --json` — `api.loaded` (`null`, если API не ответил). Строка «процесс не найден» только при неизвестном `loaded`.
+- `load` — `POST /load` (таймаут 600 с); `unload` — `POST /unload?wait=1` (таймаут 330 с). Оба с `Content-Type: application/json` (без него сервер отвечает 415). `409` при `unload` — модель занята запросом, rc≠0.
+- Трей: состояние `idle` (синий, «модель выгружена, ждёт запроса») — API отвечает, `loaded` = false; пункты «Загрузить модель» и «Выгрузить модель».
+
 ## Конфиг движка
 
 - Флаги и секции конфига (`STRATA_CONFIG`, `strata-qwen4.json`) меняются только командами `config set-arg`, `config unset-arg`, `config edit` и `vision on|off`.

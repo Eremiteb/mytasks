@@ -87,6 +87,13 @@ case "\$url" in
   */v1/models)
     [ -e "$TMP_DIR/api_down" ] && exit 7
     printf '%s\n' '{"object":"list","data":[{"id":"qwen4","object":"model"},{"id":"other","object":"model"}]}' ;;
+  */health)
+    [ -e "$TMP_DIR/api_down" ] && exit 7
+    if [ -e "$TMP_DIR/health_json" ]; then cat "$TMP_DIR/health_json"; else printf '%s\n' '{"status":"ok","loaded":true}'; fi ;;
+  */load|*/unload*)
+    # Ответ POST: тело из model_reply, код HTTP из model_code (при model_curl_fails — сбой curl)
+    [ -e "$TMP_DIR/model_curl_fails" ] && exit 28
+    printf '%s\n%s\n' "\$(cat "$TMP_DIR/model_reply")" "\$(cat "$TMP_DIR/model_code")" ;;
   *) exit 22 ;;
 esac
 EOF
@@ -259,6 +266,33 @@ arg_value() {
   jq -e . <<<"$output" >/dev/null
   run jq -r '[.unit.active, (.api.up|tostring), (.api.models|length|tostring), (.model.served|tostring), (.engine.pid|tostring)] | join(" ")' <<<"$output"
   [ "$output" = "inactive false 0 false null" ]
+}
+
+@test "status: модель выгружена (loaded=false) — строка «Модель: выгружена» вместо «процесс не найден», с выгрузкой по простою" {
+  echo '{"status":"ok","loaded":false}' > "$TMP_DIR/health_json"
+  jq '. + {lazy_load: true, idle_unload_s: 600}' "$CFG" > "$CFG.tmp" && mv "$CFG.tmp" "$CFG"
+  run ctl status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Модель: выгружена — загрузится при первом запросе (около минуты); выгрузка после 600 с простоя"* ]]
+  [[ "$output" != *"процесс не найден"* ]]
+}
+
+@test "status --json: loaded=false и поля конфига lazy_load, idle_unload_s" {
+  echo '{"status":"ok","loaded":false}' > "$TMP_DIR/health_json"
+  jq '. + {lazy_load: true, idle_unload_s: 600}' "$CFG" > "$CFG.tmp" && mv "$CFG.tmp" "$CFG"
+  run ctl status --json
+  [ "$status" -eq 0 ]
+  jq -e . <<<"$output" >/dev/null
+  run jq -r '[(.api.loaded|tostring), (.api.up|tostring), (.model.lazy_load|tostring), (.model.idle_unload_s|tostring)] | join(" ")' <<<"$output"
+  [ "$output" = "false true true 600" ]
+}
+
+@test "status --json: без /health (API не отвечает) — api.loaded=null" {
+  touch "$TMP_DIR/api_down"
+  run ctl status --json
+  [ "$status" -eq 0 ]
+  run jq -r '(.api.loaded | tostring)' <<<"$output"
+  [ "$output" = "null" ]
 }
 
 @test "status: журнал запусков не пишется (окна статуса вызывают часто)" {
@@ -508,6 +542,65 @@ arg_value() {
   [ "$status" -eq 0 ]
   [[ "$output" == *"остановлено: strata.service"* ]]
   grep -q 'systemctl --user stop strata.service' "$CALLS"
+}
+
+@test "-n load и -n unload: только план, API не вызывается" {
+  run ctl -n load
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[dry-run] будет: POST http://127.0.0.1:18083/load"* ]]
+  run ctl -n unload
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[dry-run] будет: POST http://127.0.0.1:18083/unload?wait=1"* ]]
+  ! grep -q '/load\|/unload' "$CALLS"
+}
+
+@test "load: модель загружена — код 0, POST с JSON-телом" {
+  echo '{"status":"loaded"}' > "$TMP_DIR/model_reply"
+  echo 200 > "$TMP_DIR/model_code"
+  run ctl load
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"модель загружена"* ]]
+  grep -q '18083/load$' "$CALLS"
+}
+
+@test "load: сервер вернул 503 с error.message — код 1 и текст ошибки" {
+  echo '{"error":{"message":"не хватает VRAM для модели"}}' > "$TMP_DIR/model_reply"
+  echo 503 > "$TMP_DIR/model_code"
+  run ctl load
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"загрузка не удалась: не хватает VRAM для модели"* ]]
+}
+
+@test "load: нет связи с движком (сбой curl) — код 1 с понятным сообщением" {
+  touch "$TMP_DIR/model_curl_fails"
+  run ctl load
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"нет ответа от http://127.0.0.1:18083/load"* ]]
+}
+
+@test "unload: модель выгружена — код 0" {
+  echo '{"status":"unloaded"}' > "$TMP_DIR/model_reply"
+  echo 200 > "$TMP_DIR/model_code"
+  run ctl unload
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"модель выгружена"* ]]
+  grep -q '18083/unload?wait=1$' "$CALLS"
+}
+
+@test "unload: модель занята запросом (409) — код 1 с сообщением «повторите позже»" {
+  echo '{"status":"busy"}' > "$TMP_DIR/model_reply"
+  echo 409 > "$TMP_DIR/model_code"
+  run ctl unload
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"модель занята запросом, повторите позже"* ]]
+}
+
+@test "unload: сервер вернул ошибку без status — код 1 и HTTP-код" {
+  echo 'не json' > "$TMP_DIR/model_reply"
+  echo 500 > "$TMP_DIR/model_code"
+  run ctl unload
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"выгрузка не удалась: HTTP 500"* ]]
 }
 
 @test "-n restart: systemctl не вызывается, печатается план" {

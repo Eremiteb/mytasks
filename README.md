@@ -700,6 +700,8 @@ sudo ./hp_p1005_garuda.sh --all
 |---|---|
 | `status [--json]` | юнит, API, модель, движок, VRAM/RAM, версия, vision |
 | `start\|stop\|restart` | `systemctl --user`; `start`/`restart` ждут API (`HEALTH_TIMEOUT_SECS`) |
+| `load` | загрузить модель в движок (`POST /load`, около минуты; таймаут 600 с) |
+| `unload` | выгрузить модель (`POST /unload?wait=1`; ждёт текущий запрос до 300 с; если модель занята — отказ «повторите позже») |
 | `logs [-f] [-n N]`, `logs engine [-f] [-n N]` | журнал юнита (`journalctl --user`) или файл лога движка из конфига |
 | `doctor` | проверка юнита, API, конфига, путей, порта, RAM и процессов; код `1` — есть проблемы |
 | `config show` | печать конфига движка |
@@ -710,11 +712,13 @@ sudo ./hp_p1005_garuda.sh --all
 | `update [--ref ТЕГ\|SHA] [--bench] [--force]` | `git fetch` исходников, `pip` (если изменились зависимости), сборка движка и vision, замена каталогов с откатом; без `--ref` — `STRATA_REF` (`latest-tag`) |
 | `menu`, `help` | интерактивное меню (без команды в терминале), справка |
 
-Опции: `--json` — машиночитаемый вывод (`status`).
+Опции: `--json` — машиночитаемый вывод (`status`). В `status --json` поле `api.loaded` (`true`/`false`, `null`, если API не ответил) и `model.lazy_load`, `model.idle_unload_s` из конфига.
+
+**Загрузка по запросу.** В конфиге движка `"lazy_load": true` и `"idle_unload_s": 600`: Strata стартует без модели и выгружает её после 600 с простоя. Это освобождает около 22 ГБ ОЗУ и 7 ГБ VRAM; первый ответ после выгрузки ждёт загрузку, около минуты. `status` показывает «Модель: выгружена»; `load` и `unload` — ручная загрузка и выгрузка. В трее такое состояние — синий значок «модель выгружена, ждёт запроса» с пунктом «Загрузить модель».
 
 **Конфиг:** `conf/stratactl.conf` (пример — `conf/stratactl.conf.example`, создаётся мастером `check_mytasks.sh`): адрес API (`STRATA_URL`), юнит (`STRATA_UNIT`), каталог исходников (`STRATA_SRC`), конфиг движка (`STRATA_CONFIG`), геометрия сборки (`STRATA_GEOMETRY=q4_lite`), ref обновления (`STRATA_REF`), тайм-аут проверки запуска (`HEALTH_TIMEOUT_SECS`), число резервных копий конфига движка (`CONFIG_BACKUP_KEEP`, по умолчанию 10).
 
-**Трей:** `stratactl/stratactl_tray.py` — значок Strata в системном трее (PyQt6 в системном Python, команда `stratactl-tray` в `~/.local/bin`, автозапуск — `systemd/autostart/stratactl-tray.desktop`, копируется в `~/.config/autostart/` мастером `check_mytasks.sh`). Цвет значка и подсказка (модель, VRAM, RAM, версия) берутся из `stratactl status --json` раз в 10 с в фоновом потоке. Меню: строки состояния; запустить, остановить, перезапустить (в фоне, с уведомлением о результате); изображения (vision, флажок — после перезапуска); открыть веб-чат `http://127.0.0.1:8083`; проверка (`doctor`), логи, замер скорости и обновление — в терминале (`STRATACTL_TERMINAL`, по умолчанию `konsole --hold -e`); выход. Проверка без графики: `stratactl_tray.py --print-menu [--status-file FILE]`.
+**Трей:** `stratactl/stratactl_tray.py` — значок Strata в системном трее (PyQt6 в системном Python, команда `stratactl-tray` в `~/.local/bin`, автозапуск — `systemd/autostart/stratactl-tray.desktop`, копируется в `~/.config/autostart/` мастером `check_mytasks.sh`). Цвет значка и подсказка (модель, VRAM, RAM, версия) берутся из `stratactl status --json` раз в 10 с в фоновом потоке. Меню: строки состояния; запустить, остановить, загрузить или выгрузить модель, перезапустить (в фоне, с уведомлением о результате); изображения (vision, флажок — после перезапуска); открыть веб-чат `http://127.0.0.1:8083`; проверка (`doctor`), логи, замер скорости и обновление — в терминале (`STRATACTL_TERMINAL`, по умолчанию `konsole --hold -e`); выход. Проверка без графики: `stratactl_tray.py --print-menu [--status-file FILE]`.
 
 **Клиенты:**
 - Zed — провайдер `openai_compatible` с именем «Strata», адрес `http://127.0.0.1:8083/v1`;

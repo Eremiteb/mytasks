@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # stratactl.sh — управление локальным движком Strata (юнит strata.service,
 # OpenAI-совместимый API на 127.0.0.1:8083): статус, запуск/остановка,
-# логи, проверка окружения, правка конфига движка, переключение vision,
+# загрузка/выгрузка модели, логи, проверка окружения, правка конфига движка, переключение vision,
 # замер скорости и обновление исходников с пересборкой и откатом.
 #
 # Юнит пользовательский (systemctl --user): привилегий и sudo не требуется.
@@ -172,6 +172,14 @@ api_up() {
     curl -fsS --max-time "${1:-3}" "${STRATA_URL}/v1/models" >/dev/null 2>&1
 }
 
+# Поле loaded из GET /health: true | false; пусто, если ответа нет или поля нет
+api_loaded() {
+    local raw
+    raw="$(curl -fsS --max-time 3 "${STRATA_URL}/health" 2>/dev/null || true)"
+    if [[ -z "${raw}" ]]; then return 0; fi
+    jq -r 'if (.loaded | type) == "boolean" then (.loaded | tostring) else "" end' <<<"${raw}" 2>/dev/null || true
+}
+
 unit_state() {
     local st
     st="$(systemctl --user is-active "${STRATA_UNIT}" 2>/dev/null || true)"
@@ -296,9 +304,10 @@ cfg_require() {
 # КОМАНДЫ: статус
 ###############################################################################
 cmd_status() {
-    local ustate uen model api_ok=0 models_raw="" models_csv="" served=0
+    local ustate uen model api_ok=0 models_raw="" models_csv="" served=0 loaded=""
     local epid rss rss_b vram_pid gline used total util ram_kib ram_b disk_b
     local exe version commit vision_state="off" json_out has_vision disk_h
+    local lazy_load idle_s idle_note=""
     ustate="$(unit_state)"
     uen="$(unit_enabled)"
     model="$(cfg_value '.model_name // ""')"
@@ -306,6 +315,8 @@ cmd_status() {
     [[ -n "${exe}" ]] && exe="$(abs_path "${exe}")"
     has_vision="$(cfg_value 'if has("vision") then "1" else "0" end')"
     if [[ "${has_vision}" == "1" ]]; then vision_state="on"; fi
+    lazy_load="$(cfg_value '.lazy_load // false')"
+    idle_s="$(cfg_value '.idle_unload_s // 0')"
 
     models_raw="$(curl -fsS --max-time 5 "${STRATA_URL}/v1/models" 2>/dev/null || true)"
     if [[ -n "${models_raw}" ]] && jq -e . <<<"${models_raw}" >/dev/null 2>&1; then
@@ -313,6 +324,7 @@ cmd_status() {
         models_csv="$(jq -r '[.data[]?.id] | join(",")' <<<"${models_raw}")"
         if [[ -n "${model}" && ",${models_csv}," == *",${model},"* ]]; then served=1; fi
     fi
+    if [[ "${api_ok}" -eq 1 ]]; then loaded="$(api_loaded)"; fi
 
     epid="$(engine_pid)"
     rss="$(rss_kib "${epid}")"
@@ -331,13 +343,16 @@ cmd_status() {
             ST_MODEL="${model}" ST_MODEL_SERVED="${served}" ST_EPID="${epid}" ST_RSS_KIB="${rss}" \
             ST_VRAM_PID="${vram_pid}" ST_GPU_USED="${used}" ST_GPU_TOTAL="${total}" ST_GPU_UTIL="${util}" \
             ST_RAM_KIB="${ram_kib}" ST_DISK="${disk_b}" ST_VERSION="${version}" ST_COMMIT="${commit}" \
-            ST_VISION="${vision_state}" jq -n '
+            ST_VISION="${vision_state}" ST_LOADED="${loaded}" ST_LAZY="${lazy_load}" ST_IDLE="${idle_s}" \
+            jq -n '
             def num: if . == null or . == "" then null else (tonumber? // null) end;
             {
               unit: {name: env.ST_UNIT, active: env.ST_UNIT_ACTIVE, enabled: env.ST_UNIT_ENABLED},
               api: {url: env.ST_URL, up: (env.ST_API_UP == "1"),
+                    loaded: (if env.ST_LOADED == "true" then true elif env.ST_LOADED == "false" then false else null end),
                     models: (env.ST_MODELS | split(",") | map(select(length > 0)))},
-              model: {name: env.ST_MODEL, served: (env.ST_MODEL_SERVED == "1")},
+              model: {name: env.ST_MODEL, served: (env.ST_MODEL_SERVED == "1"),
+                      lazy_load: (env.ST_LAZY == "true"), idle_unload_s: (env.ST_IDLE | num)},
               engine: {pid: (env.ST_EPID | num),
                        rss_bytes: ((env.ST_RSS_KIB | num) | if . == null then null else . * 1024 end),
                        vram_process_mib: (env.ST_VRAM_PID | num)},
@@ -362,10 +377,14 @@ cmd_status() {
     else
         info "API ${STRATA_URL}: не отвечает"
     fi
+    if [[ "${loaded}" == "false" ]]; then
+        if [[ "${idle_s}" =~ ^[0-9]+$ ]] && ((idle_s > 0)); then idle_note="; выгрузка после ${idle_s} с простоя"; fi
+        info "Модель: выгружена — загрузится при первом запросе (около минуты)${idle_note}"
+    fi
     if [[ -n "${epid}" ]]; then
         rss_b="$(human_bytes "$((${rss:-0} * 1024))")"
         info "Движок: PID ${epid}, RSS ${rss_b}, VRAM процесса ${vram_pid:-?} МиБ"
-    else
+    elif [[ -z "${loaded}" ]]; then
         info "Движок: процесс не найден"
     fi
     if [[ -n "${used}" ]]; then
@@ -439,6 +458,76 @@ cmd_logs() {
     else
         journalctl --user -u "${STRATA_UNIT}" -n "${lines}" --no-pager
     fi
+}
+
+###############################################################################
+# КОМАНДЫ: загрузка и выгрузка модели (API движка)
+###############################################################################
+# Ответ последнего запроса: MODEL_HTTP — код HTTP, MODEL_BODY — тело
+MODEL_HTTP=""
+MODEL_BODY=""
+
+# POST с JSON-телом (без Content-Type: application/json сервер отвечает 415).
+# Пока идёт запрос, печатает прогресс раз в 10 с. Код возврата: 0 — ответ получен, 1 — сбой curl
+model_post() {
+    local path="$1" max="$2" out pid rc=0 t=0 raw
+    out="$(mktemp -- "${TMPDIR:-/tmp}/stratactl-model.XXXXXX")"
+    TMP_FILES+=("${out}")
+    curl -sS -X POST --max-time "${max}" -H 'Content-Type: application/json' -d '{}' \
+        -w $'\n%{http_code}' "${STRATA_URL}${path}" >"${out}" 2>/dev/null &
+    pid=$!
+    while kill -0 "${pid}" 2>/dev/null; do
+        sleep 1
+        t=$((t + 1))
+        if ((t % 10 == 0)); then info "  ожидание ответа движка: ${t} с"; fi
+    done
+    wait "${pid}" || rc=$?
+    raw="$(cat -- "${out}")"
+    MODEL_HTTP="${raw##*$'\n'}"
+    MODEL_BODY="${raw%$'\n'*}"
+    return "${rc}"
+}
+
+# Текст ошибки из ответа API (error.message), иначе — код HTTP
+model_error() {
+    local msg
+    msg="$(jq -r '.error.message // empty' <<<"${MODEL_BODY}" 2>/dev/null || true)"
+    printf '%s' "${msg:-HTTP ${MODEL_HTTP}}"
+}
+
+cmd_load() {
+    local rc=0 err
+    act "load" "POST ${STRATA_URL}/load: загрузка модели (таймаут 600 с)"
+    rc=$?
+    if ((rc != 0)); then return 0; fi
+    info "загрузка модели (обычно около минуты)"
+    model_post /load 600
+    rc=$?
+    if ((rc != 0)); then die "нет ответа от ${STRATA_URL}/load (таймаут 600 с или связь)" 1; fi
+    if [[ "${MODEL_HTTP}" != "200" ]]; then
+        err="$(model_error)"
+        die "загрузка не удалась: ${err}" 1
+    fi
+    info "модель загружена"
+}
+
+cmd_unload() {
+    local rc=0 err
+    act "unload" "POST ${STRATA_URL}/unload?wait=1: выгрузка модели (таймаут 330 с)"
+    rc=$?
+    if ((rc != 0)); then return 0; fi
+    info "выгрузка модели (ждёт текущий запрос, до 300 с)"
+    model_post "/unload?wait=1" 330
+    rc=$?
+    if ((rc != 0)); then die "нет ответа от ${STRATA_URL}/unload (таймаут 330 с или связь)" 1; fi
+    case "${MODEL_HTTP}" in
+        200) info "модель выгружена" ;;
+        409) die "модель занята запросом, повторите позже" 1 ;;
+        *)
+            err="$(model_error)"
+            die "выгрузка не удалась: ${err}" 1
+            ;;
+    esac
 }
 
 ###############################################################################
@@ -1081,6 +1170,8 @@ usage() {
   status [--json]              юнит, API, модель, движок, VRAM/RAM, версия, vision
 Сервис и логи:
   start|stop|restart           systemctl --user; start/restart ждут API (HEALTH_TIMEOUT_SECS)
+  load                         загрузить модель в движок (POST /load, около минуты)
+  unload                       выгрузить модель (POST /unload?wait=1; занятая модель — отказ)
   logs [-f] [-n N]             журнал юнита (journalctl --user)
   logs engine [-f] [-n N]      файл лога движка из конфига
   doctor                       проверка юнита, API, конфига, путей, порта, RAM, процессов (код 1 — есть проблемы)
@@ -1152,6 +1243,8 @@ case "${CMD}" in
         ;;
     status) cmd_status; rc=$? ;;
     start|stop|restart) cmd_service "${CMD}"; rc=$? ;;
+    load) cmd_load; rc=$? ;;
+    unload) cmd_unload; rc=$? ;;
     logs) cmd_logs "$@"; rc=$? ;;
     doctor) cmd_doctor; rc=$? ;;
     config) cmd_config "$@"; rc=$? ;;
