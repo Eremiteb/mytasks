@@ -1,6 +1,6 @@
 # Устройства, на которые install_agent_skills.sh доставляет индекс ai-md, навыки и хуки.
 # local — это устройство; остальное — имена из ~/.ssh/config или адреса (вход по ключу).
-HOSTS=(local hoster)
+HOSTS=(local cloud-001)
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10)
 KEEP_LOGS=10
 # Каталог с источниками навыков и хуков; индекс берётся из ai-md/ рядом со скриптом.
