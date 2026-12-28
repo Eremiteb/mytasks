@@ -407,7 +407,7 @@ journalctl --user -u check-backups.service -n 20
 | `enable-linger` | linger | `loginctl enable-linger` пользователя: user-службы (запись эфира) работают с загрузки, без входа в сеанс |
 | `beufm-recorder` | работа службы | запись эфира идёт: лог `logs/beufm_recorder-*.jsonl` обновлялся не позже 20 мин назад и без ошибок, иначе `systemctl --user restart` |
 | `music-downloader.timer` | user-юнит | `music_downloader.sh` ежедневно в 21:00, пропущенный запуск — после загрузки |
-| `utility-bills.timer` | user-юнит | `utility_bills.sh` 20-го числа в 10:00, пропущенный запуск — после загрузки: квитанции ЖКУ из почты в SQLite |
+| `utility-bills.timer` | user-юнит | `utility_bills.sh` 20-го числа в 22:00, пропущенный запуск — после загрузки: квитанции ЖКУ из почты в SQLite |
 | `books-library.service` | user-юнит | `books_library/books_library.py serve` постоянно: веб-интерфейс библиотеки книг на 127.0.0.1:8090 |
 | `books-library-rework.timer` | user-юнит | `books_library/books_library.py scan` ежедневно в 04:30 и через 10 мин после каждой загрузки, пропущенный запуск — после загрузки: индексация каталога книг |
 | `host-checks.timer` | user-юнит | `getip.sh` и `btrfs_monitor.sh` через 5 мин после загрузки и каждые 6 ч (00/06/12/18 ч), пропущенный — после загрузки; сбой одной проверки не мешает другой |
@@ -964,7 +964,7 @@ SQLite `utility_bills/utility_bills.db` с представлениями для
 
 **Настройки:** обёртка — `conf/utility_bills.conf` (`PYTHON_BIN`, `VENV_PATH`, `CRON_LOG`),
 программа — `utility_bills/utility_bills.json` (ящик, папка, отправители, БД, OCR, ступени
-тарифа). **Расписание:** `systemd/user/utility-bills.timer` — 20-го числа в 10:00,
+тарифа). **Расписание:** `systemd/user/utility-bills.timer` — 20-го числа в 22:00,
 `Persistent=true` (ставит `check_mytasks.sh`). **Логи:** `logs/utility_bills-*.jsonl` (обёртка),
 `logs/utility_bills_engine-*.jsonl` (программа), вывод — `logs/cron_execution.log`; в `--dry-run`
 план печатается в терминал. Подробно — [README проекта](utility_bills/README.md), CI —
