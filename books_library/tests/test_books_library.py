@@ -22,6 +22,7 @@ import zipfile
 import zlib
 from collections import Counter
 from collections.abc import Iterator
+from concurrent.futures import BrokenExecutor, ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -5339,3 +5340,239 @@ def test_not_authors_keeps_other_folders(tmp_path: Path, monkeypatch: pytest.Mon
 
     assert stats.get("moved", 0) == 0
     assert (root / name / "a.txt").is_file()
+
+
+def with_text_cache(cfg: dict[str, Any], tmp_path: Path) -> dict[str, Any]:
+    """Кэш текста включён: каталог — во временной папке."""
+    directory = tmp_path / "text_cache"
+    directory.mkdir(exist_ok=True)
+    cfg["text_cache_dir"] = str(directory)
+    return cfg
+
+
+def similar_pair(folder: Path) -> None:
+    """Две похожие книги: вторая — 3600 слов из 4000 первой (доля общих шинглов около 0.9)."""
+    original = folder_text(4000, "слово")
+    partly = " ".join(original.split()[:3600] + [f"новое{i}" for i in range(400)])
+    write_txt(folder / "Лес.txt", original)
+    write_txt(folder / "Лес2.txt", partly)
+
+
+def test_marks_put_replace_and_drop(tcache: Any) -> None:
+    tcache.put_marks("reflow", [("a", "1", ""), ("b", "1", "")])
+    tcache.put_marks("reflow", [("a", "2", "данные")])
+    tcache.put_marks("other", [("a", "9", "")])
+
+    assert tcache.marks("reflow") == {"a": ("2", "данные"), "b": ("1", "")}
+    tcache.drop_marks("reflow", ["a"])
+    assert tcache.marks("reflow") == {"b": ("1", "")}
+    assert tcache.marks("other") == {"a": ("9", "")}
+
+
+def test_reflow_marks_skip_unchanged_files(reflow_cfg: dict[str, Any], tmp_path: Path) -> None:
+    cfg = with_text_cache(reflow_cfg, tmp_path)
+    book = Path(cfg["books_dir"]) / "Автор" / "Перенос.txt"
+
+    first = bl.reflow(cfg)
+    second = bl.reflow(cfg)
+    third = bl.reflow(cfg)
+
+    assert first["reflowed"] == 1 and first["skip-not-wrapped"] == 1
+    # исправленный файл при повторной проверке признан не требующим правки и помечен; Абзацы.txt помечен ещё в первом
+    assert second.get("unchanged", 0) == 1 and second["skip-not-wrapped"] == 1
+    assert third["unchanged"] == 2
+    assert third.get("reflowed", 0) == 0
+
+    book.write_text(hard_wrapped_text(10), encoding="utf-8")  # изменённый файл проверяется снова
+    fourth = bl.reflow(cfg)
+    assert fourth["unchanged"] == 1 and fourth["reflowed"] == 1
+
+
+def test_reflow_dry_run_does_not_mark_file_to_fix(reflow_cfg: dict[str, Any], tmp_path: Path) -> None:
+    cfg = with_text_cache(reflow_cfg, tmp_path)
+
+    dry = bl.reflow(cfg, dry_run=True)
+    real = bl.reflow(cfg)
+
+    assert dry["reflowed"] == 1
+    assert real["reflowed"] == 1  # в dry-run файл не был отмечен: боевой прогон его исправляет
+
+
+def test_dedup_folders_unchanged_folder_is_skipped(authors_cfg: dict[str, Any], tmp_path: Path) -> None:
+    cfg = with_text_cache(authors_cfg, tmp_path)
+    folder = Path(cfg["books_dir"]) / "Иванов Иван Иванович"
+    similar_pair(folder)
+    key = [("folder:Иванов Иван Иванович/Лес2.txt", "similar")]
+
+    first = bl.dedup_folders(cfg, out=lambda _line: None)
+    second = bl.dedup_folders(cfg, out=lambda _line: None)
+    assert first["similar"] == 1
+    assert second.get("unchanged", 0) == 1
+    assert db_rows(cfg, "SELECT key, status FROM dup_groups") == key
+
+    with closing(bl.connect(cfg["db_path"])) as conn, conn:  # группа пропала из БД: папка считается заново
+        conn.execute("DELETE FROM dup_groups WHERE status = 'similar'")
+    third = bl.dedup_folders(cfg, out=lambda _line: None)
+    assert third.get("unchanged", 0) == 0
+    assert db_rows(cfg, "SELECT key, status FROM dup_groups") == key
+
+    write_txt(folder / "Заметки.txt", folder_text(300, "иное"))  # добавлена книга: папка считается заново
+    fourth = bl.dedup_folders(cfg, out=lambda _line: None)
+    assert fourth.get("unchanged", 0) == 0
+    assert db_rows(cfg, "SELECT key, status FROM dup_groups") == key
+
+
+def test_dedup_folders_read_failure_is_not_marked(authors_cfg: dict[str, Any], tmp_path: Path,
+                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = with_text_cache(authors_cfg, tmp_path)
+    folder = Path(cfg["books_dir"]) / "Иванов Иван Иванович"
+    write_txt(folder / "Тёмный лес.txt", folder_text(300, "слово"))
+    write_txt(folder / "Заметки.txt", folder_text(300, "иное"))
+    original_book_text = bl.book_text
+
+    def broken(*_args: Any, **_kwargs: Any) -> str:
+        raise OSError("носитель недоступен")
+
+    monkeypatch.setattr(bl, "book_text", broken)
+    failed = bl.dedup_folders(cfg, out=lambda _line: None)
+    assert failed.get("no-text", 0) == 2
+
+    monkeypatch.setattr(bl, "book_text", original_book_text)
+    result = bl.dedup_folders(cfg, out=lambda _line: None)
+    assert result.get("unchanged", 0) == 0  # сбойная папка не помечена: прогон обработал её заново
+    assert result.get("no-text", 0) == 0
+
+
+def test_dedup_folders_path_and_full_run_manage_only_their_groups(authors_cfg: dict[str, Any], tmp_path: Path) -> None:
+    cfg = with_text_cache(authors_cfg, tmp_path)
+    books = Path(cfg["books_dir"])
+    ivanov, petrov = "Иванов Иван Иванович", "Петров Пётр Петрович"
+    similar_pair(books / ivanov)
+    similar_pair(books / petrov)
+    keys = {f"folder:{ivanov}/Лес2.txt", f"folder:{petrov}/Лес2.txt"}
+    bl.dedup_folders(cfg, out=lambda _line: None)
+    assert {row[0] for row in db_rows(cfg, "SELECT key FROM dup_groups")} == keys
+
+    write_txt(books / ivanov / "Заметки.txt", folder_text(300, "иное"))
+    bl.dedup_folders(cfg, path=str(books / ivanov), out=lambda _line: None)  # --path: группа Петрова не трогается
+    assert {row[0] for row in db_rows(cfg, "SELECT key FROM dup_groups")} == keys
+
+    shutil.rmtree(books / petrov)
+    bl.dedup_folders(cfg, out=lambda _line: None)  # полный прогон: группа исчезнувшей папки уходит
+    assert {row[0] for row in db_rows(cfg, "SELECT key FROM dup_groups")} == {f"folder:{ivanov}/Лес2.txt"}
+
+
+def test_dedup_folders_dry_run_leaves_no_marks(authors_cfg: dict[str, Any], tmp_path: Path) -> None:
+    cfg = with_text_cache(authors_cfg, tmp_path)
+    folder = Path(cfg["books_dir"]) / "Иванов Иван Иванович"
+    similar_pair(folder)
+    bl.dedup_folders(cfg, out=lambda _line: None)
+    (folder / "Лес2.txt").unlink()
+
+    bl.dedup_folders(cfg, dry_run=True, out=lambda _line: None)
+    real = bl.dedup_folders(cfg, out=lambda _line: None)
+
+    assert real.get("unchanged", 0) == 0
+    assert db_rows(cfg, "SELECT key FROM dup_groups") == []  # группа удалённой похожей книги ушла
+
+
+def test_dedup_folders_nested_path_replaces_group(authors_cfg: dict[str, Any]) -> None:
+    nested = Path(authors_cfg["books_dir"]) / "Иванов Иван Иванович" / "Цикл"
+    similar_pair(nested)
+
+    bl.dedup_folders(authors_cfg, path=str(nested), out=lambda _line: None)
+    bl.dedup_folders(authors_cfg, path=str(nested), out=lambda _line: None)
+
+    assert db_rows(authors_cfg, "SELECT key FROM dup_groups") == [("folder:Иванов Иван Иванович/Цикл/Лес2.txt",)]
+
+
+def test_dedup_folders_ahead_does_not_change_decisions(authors_cfg: dict[str, Any], tmp_path: Path,
+                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = with_text_cache(authors_cfg, tmp_path)
+    for number in range(6):
+        similar_pair(Path(cfg["books_dir"]) / f"Иванов Иван{number} Иванович")
+    members = []
+    for ahead in (0, 3, 200):
+        monkeypatch.setattr(bl, "DEDUP_FOLDER_AHEAD", ahead)
+        result = bl.dedup_folders(cfg, dry_run=True, out=lambda _line: None)
+        assert result["checked"] == 12 and result["similar"] == 6
+        members.append(json.loads(Path(result["report"]).read_text(encoding="utf-8"))["groups"])
+    assert members[0] == members[1] == members[2]
+
+
+def test_text_cache_parallel_reads(tcache: Any) -> None:
+    for number in range(40):
+        tcache.put(f"Иванов/{number}.txt", 100 + number, 1.0, "txt", f"текст {number}")
+    with ThreadPoolExecutor(8) as pool:
+        texts = list(pool.map(lambda n: tcache.get(f"Иванов/{n}.txt", 100 + n, 1.0, "txt"), range(40)))
+    assert texts == [f"текст {number}" for number in range(40)]
+    assert 1 <= len(tcache.readers) <= 8
+
+
+def test_epub_converted_marks_survive_run(tcache: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bl, "EPUB_CONVERTED_CACHE", {})
+    with bl.epub_converted_marks(tcache):
+        bl.EPUB_CONVERTED_CACHE["/книги/а.epub", 10, 5] = True
+        bl.EPUB_CONVERTED_CACHE["/книги/б.epub", 20, 6] = False
+    monkeypatch.setattr(bl, "EPUB_CONVERTED_CACHE", {})  # следующий прогон — новый процесс
+    with bl.epub_converted_marks(tcache):
+        assert bl.EPUB_CONVERTED_CACHE == {("/книги/а.epub", 10, 5): True, ("/книги/б.epub", 20, 6): False}
+
+    monkeypatch.setattr(bl, "EPUB_CONVERTED_CACHE", {})
+    monkeypatch.setattr(bl, "EPUB_CONVERTED_RULES", 2)  # правила изменились — признаки читаются заново
+    with bl.epub_converted_marks(tcache):
+        assert bl.EPUB_CONVERTED_CACHE == {}
+
+
+class BrokenPool:
+    """Пул с умершими процессами: submit сразу бросает BrokenExecutor."""
+
+    def submit(self, *_args: object, **_kwargs: object) -> None:
+        raise BrokenExecutor("процесс завершился")
+
+
+def test_shingles_hashes_match_in_other_process() -> None:
+    text = " ".join(f"слово{i}" for i in range(50))
+    code = ("import json, sys; sys.path.insert(0, sys.argv[1]); import books_library as bl; "
+            "words, hashes, sampled = bl.shingles(sys.argv[2]); print(json.dumps([words, sorted(hashes), sampled]))")
+    expected = bl.shingles(text)
+    for seed in ("1", "424242"):
+        env = {**os.environ, "PYTHONHASHSEED": seed}
+        done = subprocess.run([sys.executable, "-c", code, str(PROJECT_DIR), text], env=env, capture_output=True,
+                              text=True, check=True, timeout=60)
+        words, hashes, sampled = json.loads(done.stdout)
+        assert (words, set(hashes), sampled) == expected
+
+
+def test_shingles_sample_keeps_remainder_zero() -> None:
+    text = " ".join(f"слово{i}" for i in range(300))
+    _, full_hashes, _ = bl.shingles(text)
+    _, sampled_hashes, _ = bl.shingles(text, 4)
+    assert sampled_hashes == {h for h in full_hashes if h % 4 == 0}
+    assert 0 < len(sampled_hashes) < len(full_hashes)
+
+
+def test_shingle_pool_matches_inline_for_long_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bl, "SHINGLE_POOL_MIN", 1)
+    text = folder_text(3000, "слово")
+    with bl.ShinglePool(2, True) as hasher:
+        assert hasher.count(text, bl.FOLDER_SAMPLE) == bl.shingles(text, bl.FOLDER_SAMPLE)
+
+
+def test_shingle_pool_reads_text_from_cache(tcache: Any) -> None:
+    text = folder_text(3000, "слово")
+    tcache.put("Иванов/книга.txt", 100, 1.0, "txt", text)
+    with bl.ShinglePool(2, True) as hasher:
+        assert hasher.cached(tcache, "Иванов/книга.txt", 100, 1.0, "txt", 4) == bl.shingles(text, 4)
+        assert hasher.cached(tcache, "Иванов/книга.txt", 101, 1.0, "txt", 4) is None  # другой размер — записи нет
+    with bl.ShinglePool(2, False) as hasher:
+        assert hasher.cached(tcache, "Иванов/книга.txt", 100, 1.0, "txt", 4) is None  # пула нет
+
+
+def test_shingle_pool_falls_back_when_processes_broke(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bl, "SHINGLE_POOL_MIN", 1)
+    text = folder_text(300, "слово")
+    with bl.ShinglePool(2, True) as hasher:
+        monkeypatch.setattr(hasher, "pool", BrokenPool())
+        assert hasher.count(text) == bl.shingles(text)
+        assert hasher.pool is None

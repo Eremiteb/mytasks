@@ -34,6 +34,7 @@ import html
 import io
 import json
 import logging
+import multiprocessing
 import os
 import posixpath
 import re
@@ -54,7 +55,7 @@ import zipfile
 import zlib
 from collections import Counter, deque
 from collections.abc import Callable, Iterator, Mapping
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, BrokenExecutor, Future, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
 from datetime import UTC, date, datetime
 from difflib import SequenceMatcher
@@ -1289,7 +1290,7 @@ def scan(cfg: dict[str, Any], dry_run: bool = False, out: Callable[[str], None] 
     parse_errors = 0
     SCAN_STATE.update(stage="разбор книг", total=len(todo))
     text_cache = TextCache.open(cfg)
-    with closing(connect(db_path)) as conn, (closing(text_cache.conn) if text_cache else nullcontext()):
+    with closing(connect(db_path)) as conn, (closing(text_cache) if text_cache else nullcontext()):
         for start in range(0, len(removed), 500):
             chunk = removed[start:start + 500]
             marks = ",".join("?" * len(chunk))
@@ -3302,7 +3303,9 @@ DEDUP_COVERAGE = 0.97
 DEDUP_GROUP_MAX = 16
 DEDUP_SIMILAR = 0.85  # доля шинглов от оставленных, с которой книга «похожая»: разноимённые — решает человек; одноимённые (same_name) — дубль
 DEDUP_FOLDER_MAX = 3000  # dedup-folders: книг в папке автора больше — папка пропускается (folder-too-large)
+DEDUP_FOLDER_AHEAD = 200  # dedup-folders: книг следующих папок, чей текст готовится заранее (папки малы, потоки простаивают)
 FOLDER_SAMPLE = 4  # dedup-folders: единая выборка шинглов (остаток по модулю 4) для всех книг папки
+DEDUP_FOLDER_RULES = 1  # поднять при изменении правил dedup-folders или извлечения текста: все папки сравнятся заново
 # «Полу-cp866»: заглавные кириллицы cp866 (0x80–0x9F) прочитаны как cp1251, строчные верны («‘тейнбек „жон»).
 SEMI_CP866 = {bytes([b]).decode("cp1251"): bytes([b]).decode("cp866") for b in range(0x80, 0xA0) if b != 0x98}
 _SEMI = re.escape("".join(SEMI_CP866))
@@ -4352,7 +4355,7 @@ class NightRun:
                 return
             self.last = now
             stats = dict(self.stats)
-        done = sum(v for k, v in stats.items() if k not in ("checked", "ok", "skipped"))
+        done = sum(v for k, v in stats.items() if k not in ("checked", "ok", "skipped", "unchanged"))
         say(f"{self.kind}: проверено {stats['checked']}, сделано {done}, {stats['checked'] / max(now - self.started, 1e-6):.1f} "
             f"файлов/с · {json.dumps(stats, ensure_ascii=False)}", "progress")
 
@@ -4557,6 +4560,7 @@ REFLOW_BODY = re.compile(r"(<body\b[^>]*>)(.*)(</body\s*>)", re.I | re.S)
 REFLOW_OPEN_TAG = re.compile(r"<[a-zA-Z][^>]*(?<!/)>")
 REFLOW_CLOSE_TAG = re.compile(r"</[a-zA-Z][^>]*>")
 REFLOW_SUFFIXES = (".txt", ".epub")
+REFLOW_RULES = 1  # поднять при изменении правил reflow: все файлы проверятся заново
 REFLOW_INDENT_SHARE = 0.10  # доля непустых простых <p> с отступом — признак режима отступов
 REFLOW_SPACE_LEAD = re.compile(r"^(?:[ \t\r\n\u00a0]|&#160;|&nbsp;|&#xa0;)+", re.I)
 REFLOW_SPACE_TRAIL = re.compile(r"(?:[ \t\r\n\u00a0]|&#160;|&nbsp;|&#xa0;)+$", re.I)
@@ -4823,30 +4827,33 @@ def xhtml_reflow(body: str) -> str:
                           if txt_is_hard_wrapped(_pre_text(match.group(1))) else match.group(0), body)
 
 
-def _reflow_txt(run: NightRun, full: Path) -> None:
+def _reflow_txt(run: NightRun, full: Path) -> bool:
+    """True — править нечего (файл можно отметить проверенным); False — файл переведён, пропущен или с ошибкой."""
     try:
         text = full.read_bytes().decode("utf-8")
     except UnicodeDecodeError:
         run.record("skipped", full, reason="не UTF-8: см. fix-encoding")
-        return
+        return False
     if not txt_is_hard_wrapped(text):
         run.record("skip-not-wrapped", full)
-        return
+        return True
     new = txt_paragraphs(text)
     if new == text:
         run.record("skip-not-wrapped", full)
-        return
+        return True
     if reflow_words(new) != reflow_words(text):
         run.record("error", full, reason="последовательность слов изменилась; файл не тронут")
-        return
+        return False
     if not run.dry_run:
         run.backup(full, "edited")
         atomic_write(full, new.encode("utf-8"), "reflow")
     run.record("reflowed", full, format="txt", lines_before=len(text.splitlines()),
                paragraphs=sum(1 for line in new.splitlines() if line))
+    return False
 
 
-def _reflow_epub(run: NightRun, full: Path) -> None:
+def _reflow_epub(run: NightRun, full: Path) -> bool:
+    """True — править нечего (файл можно отметить проверенным); False — файл переписан, пропущен или с ошибкой."""
     payloads: dict[str, bytes] = {}
     with zipfile.ZipFile(full) as archive:
         epub = Epub(archive)
@@ -4866,11 +4873,12 @@ def _reflow_epub(run: NightRun, full: Path) -> None:
             payloads[name] = (text[:match.start(2)] + new_body + text[match.end(2):]).encode("utf-8")
     if not payloads:
         run.record("skip-not-wrapped", full)
-        return
+        return True
     if not run.dry_run:
         run.backup(full, "edited")
         _zip_rewrite(full, payloads)
     run.record("reflowed", full, format="epub", files=sorted(payloads))
+    return False
 
 
 def reflow(cfg: dict[str, Any], dry_run: bool = False, path: str | None = None,
@@ -4878,24 +4886,59 @@ def reflow(cfg: dict[str, Any], dry_run: bool = False, path: str | None = None,
     """Режим reflow: txt и epub с жёсткими переносами строк переводятся в абзацы — одна строка на абзац. Исходник
     копируется в карантин edited/ перед записью; слова до и после сверяются — при расхождении error, файл не трогается.
     Журнал: reflowed, skip-not-wrapped, skipped (не UTF-8 в txt, больше reader_max_mb), error. Ошибка одного файла
-    не роняет прогон."""
+    не роняет прогон. Кэш (если включён): файл, признанный не требующим правки, помечается отметкой «размер и mtime»
+    и с прошлого прогона пропускается (unchanged); файл, который правился или дал ошибку, не помечается."""
     run = NightRun(cfg, "reflow", dry_run, path, out)
+    full_run = run.target.resolve() == run.root.resolve()
+    cache = TextCache.open(cfg)
+    marks: dict[str, tuple[str, str]] = {}
+    writer: MarkWriter | None = None
+    if cache is not None:
+        marks = cache.marks("reflow")
+        writer = MarkWriter(cache, "reflow", 1000)
+    seen: set[str] = set()  # ключи всех встреченных файлов: отметки остальных полный прогон удаляет
+    seen_lock = threading.Lock()
 
     def one(item: tuple[Path, int]) -> None:
         full, size = item
+        key = str(full)
+        with seen_lock:
+            seen.add(key)
+        try:
+            st = full.stat()  # до чтения: изменение во время работы не попадёт в отметку
+        except OSError as error:
+            run.record("error", full, reason=f"{type(error).__name__}: {error}")
+            return
+        stamp = f"{REFLOW_RULES}:{st.st_size}:{st.st_mtime_ns}"
+        mark = marks.get(key)
+        if mark is not None and mark[0] == stamp:
+            run.count("unchanged")
+            return
         if size > run.limit:
             run.record("skipped", full, reason="больше reader_max_mb")
             return
         try:
             if full.name.lower().endswith(".epub"):
-                _reflow_epub(run, full)
+                clean = _reflow_epub(run, full)
             else:
-                _reflow_txt(run, full)
+                clean = _reflow_txt(run, full)
         except (OSError, ValueError, KeyError, zipfile.BadZipFile, EOFError) as error:
             run.record("error", full, reason=f"{type(error).__name__}: {error}")
+            return
+        if clean and writer is not None:
+            writer.add(key, stamp)
 
     errors: list[str] = []
-    parallel(walk_files(run.target, REFLOW_SUFFIXES, errors), one, cfg["workers"], run)
+    try:
+        parallel(walk_files(run.target, REFLOW_SUFFIXES, errors), one, cfg["workers"], run)
+        # отметки файлов, которых больше нет, убираются только по полному прогону без ошибок обхода
+        if cache is not None and full_run and not errors:
+            cache.drop_marks("reflow", [key for key in marks if key not in seen])
+    finally:
+        if writer is not None:
+            writer.flush()
+        if cache is not None:
+            cache.close()
     for error in errors[:20]:
         say(f"ошибка обхода: {error}", "walk_error", logging.WARNING, detail=error)
     return run.finish({"walk_errors": errors[:200]})
@@ -6262,6 +6305,29 @@ def epub_converted(path: Path) -> bool:
         return False
 
 
+EPUB_CONVERTED_RULES = 1  # поднять при изменении converted_opf: признаки всех epub прочитаются заново
+
+
+@contextmanager
+def epub_converted_marks(cache: TextCache | None) -> Iterator[None]:
+    """Признаки epub_converted переживают прогон: загружаются из отметок кэша текста, новые в конце дописываются.
+    Иначе каждый полный прогон открывает десятки тысяч epub на диске с книгами. cache None — только память."""
+    if cache is None:
+        yield
+        return
+    loaded: set[tuple[str, int, int]] = set()
+    for path, (stamp, data) in cache.marks("epub-converted").items():
+        rules, size, mtime_ns = map(int, stamp.split(":"))
+        if rules == EPUB_CONVERTED_RULES:
+            EPUB_CONVERTED_CACHE[path, size, mtime_ns] = data == "1"
+            loaded.add((path, size, mtime_ns))
+    try:
+        yield
+    finally:
+        cache.put_marks("epub-converted", [(key[0], f"{EPUB_CONVERTED_RULES}:{key[1]}:{key[2]}", str(int(value)))
+                                           for key, value in list(EPUB_CONVERTED_CACHE.items()) if key not in loaded])
+
+
 def epub_opf_facts(epub: Path) -> dict[str, Any]:
     """Признаки из OPF epub (читается только он): метка calibre в dc:contributor opf:role="bkp", дата
     calibre:timestamp, название и первый автор."""
@@ -6568,21 +6634,38 @@ def book_text(cfg: dict[str, Any], full: Path, fmt: str, tmp: Path) -> str:
     return ""
 
 
-# Кэш текста для dedup: восстановимые данные в text_cache_dir (по умолчанию /var/cache/books_library). Хэши шинглов
-# зависят от PYTHONHASHSEED и не кэшируются: кэшируется только извлечённый текст.
+# Кэш для dedup и reflow: восстановимые данные в text_cache_dir (по умолчанию /var/cache/books_library). Хэши шинглов
+# стабильны между процессами, но не кэшируются; в кэше — извлечённый текст и отметки «обработано» (таблица marks).
 TEXT_CACHE_NAME = "text_cache.db"
 TEXT_CACHE_MTIME_TOLERANCE = 1e-3
+TEXT_CACHE_BY_PATH = "SELECT rowid, data, path FROM texts WHERE path = ? AND size = ? AND mtime BETWEEN ? AND ? AND fmt = ?"
 
 
 class TextCache:
     """Текст книги по ключу: путь относительно books_dir, размер, mtime и формат. Если файл переименован или перенесён
     без изменения содержимого, запись находится по размеру, mtime и формату и получает новый путь. Ошибки SQLite не
-    останавливают dedup: промах кэша — обычная работа. Соединение общее для потоков, все обращения — под замком."""
+    останавливают dedup: промах кэша — обычная работа. Пишет одно общее соединение под замком; тексты каждый поток
+    читает своим соединением без замка: иначе чтение и распаковка идут по одной книге за раз."""
 
-    def __init__(self, conn: sqlite3.Connection, root: Path | None = None) -> None:
+    def __init__(self, conn: sqlite3.Connection, path: Path, root: Path | None = None) -> None:
         self.conn = conn
+        self.path = path
         self.root = root  # каталог книг: запись чужого пути берётся, только если того файла уже нет (переименован)
         self.lock = threading.Lock()
+        self.local = threading.local()
+        self.readers: list[sqlite3.Connection] = []  # соединения потоков: закрываются в close
+
+    def _reader(self) -> sqlite3.Connection:
+        """Соединение текущего потока только для чтения (WAL: читатели не ждут писателя)."""
+        reader: sqlite3.Connection | None = getattr(self.local, "conn", None)
+        if reader is None:
+            # check_same_thread=False: закрывает соединение close из другого потока
+            reader = sqlite3.connect(f"{self.path.as_uri()}?mode=ro", uri=True, timeout=10, isolation_level=None,
+                                     check_same_thread=False)
+            self.local.conn = reader
+            with self.lock:
+                self.readers.append(reader)
+        return reader
 
     @staticmethod
     def open(cfg: dict[str, Any]) -> TextCache | None:
@@ -6596,44 +6679,62 @@ class TextCache:
             say(f"кэш текста выключен: {path} не существует или нет прав на запись", "text_cache_off", logging.WARNING)
             return None
         try:
-            # isolation_level=None: каждая команда — отдельная транзакция, явные BEGIN/COMMIT не нужны.
+            # isolation_level=None: каждая команда — отдельная транзакция; группы записей — в _transaction (BEGIN/COMMIT).
             conn = sqlite3.connect(path / TEXT_CACHE_NAME, timeout=10, isolation_level=None, check_same_thread=False)
             conn.execute("PRAGMA journal_mode=WAL")
+            # кэш восстановим: fsync на каждое чтение (обновление used) не нужен
+            conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("CREATE TABLE IF NOT EXISTS texts (path TEXT PRIMARY KEY, size INTEGER NOT NULL, "
                          "mtime REAL NOT NULL, fmt TEXT NOT NULL, data BLOB NOT NULL, used REAL NOT NULL)")
             conn.execute("CREATE INDEX IF NOT EXISTS texts_size_mtime_fmt ON texts (size, mtime, fmt)")
+            conn.execute("CREATE TABLE IF NOT EXISTS marks (kind TEXT NOT NULL, key TEXT NOT NULL, stamp TEXT NOT NULL, "
+                         "data TEXT NOT NULL, PRIMARY KEY (kind, key)) WITHOUT ROWID")
         except sqlite3.Error as error:
             say(f"кэш текста выключен: {path}: {error}", "text_cache_off", logging.WARNING)
             return None
-        return TextCache(conn, Path(cfg["books_dir"]) if cfg.get("books_dir") else None)
+        return TextCache(conn, (path / TEXT_CACHE_NAME).resolve(), Path(cfg["books_dir"]) if cfg.get("books_dir") else None)
 
     def get(self, rel: str, size: int, mtime: float, fmt: str) -> str | None:
         """Текст из кэша или None. Запись без совпадения по пути берётся, только если её единственная по размеру,
         mtime и формату (два кандидата — промах: не угадываем, какой файл был переименован)."""
         window = (mtime - TEXT_CACHE_MTIME_TOLERANCE, mtime + TEXT_CACHE_MTIME_TOLERANCE)
         try:
-            with self.lock:
-                row = self.conn.execute(
-                    "SELECT rowid, data FROM texts WHERE path = ? AND size = ? AND mtime BETWEEN ? AND ? AND fmt = ?",
-                    (rel, size, *window, fmt)).fetchone()
-                if row is None:
-                    found = self.conn.execute(
-                        "SELECT rowid, data, path FROM texts WHERE size = ? AND mtime BETWEEN ? AND ? AND fmt = ?",
-                        (size, *window, fmt)).fetchall()
-                    # файл с той же записью ещё на месте — это другая книга того же размера, а не переименование
-                    if len(found) != 1 or (self.root is not None and (self.root / found[0][2]).exists()):
-                        return None
-                    row = found[0][:2]
-                try:
-                    text = zlib.decompress(row[1]).decode("utf-8")
-                except (zlib.error, UnicodeDecodeError):
-                    self.conn.execute("DELETE FROM texts WHERE rowid = ?", (row[0],))
+            reader = self._reader()
+            row = reader.execute(TEXT_CACHE_BY_PATH, (rel, size, *window, fmt)).fetchone()
+            if row is None:
+                found = reader.execute(
+                    "SELECT rowid, data, path FROM texts WHERE size = ? AND mtime BETWEEN ? AND ? AND fmt = ?",
+                    (size, *window, fmt)).fetchall()
+                # файл с той же записью ещё на месте — это другая книга того же размера, а не переименование
+                if len(found) != 1 or (self.root is not None and (self.root / found[0][2]).exists()):
                     return None
-                self.conn.execute("UPDATE OR REPLACE texts SET path = ?, used = ? WHERE rowid = ?", (rel, time.time(), row[0]))
-                return text
+                row = found[0]
+            rowid, data, stored = row
+            # path в условии: пока поток читал без замка, строку мог заменить другой, а rowid — достаться новой записи
+            try:
+                text = zlib.decompress(data).decode("utf-8")
+            except (zlib.error, UnicodeDecodeError):
+                with self.lock:
+                    self.conn.execute("DELETE FROM texts WHERE rowid = ? AND path = ?", (rowid, stored))
+                return None
+            self._touch(rowid, stored, rel)
+            return text
         except sqlite3.Error as error:
             say(f"кэш текста: чтение не удалось: {error}", "text_cache_error", logging.WARNING)
             return None
+
+    def _touch(self, rowid: int, stored: str, rel: str) -> None:
+        """Отметка об использовании записи (по ней чистит prune) и новый путь переименованного файла."""
+        with self.lock:
+            self.conn.execute("UPDATE OR REPLACE texts SET path = ?, used = ? WHERE rowid = ? AND path = ?",
+                              (rel, time.time(), rowid, stored))
+
+    def used(self, rowid: int, rel: str) -> None:
+        """Отметка для записи, прочитанной процессом пула (cached_shingles): он читает базу, пишет только главный."""
+        try:
+            self._touch(rowid, rel, rel)
+        except sqlite3.Error as error:
+            say(f"кэш текста: отметка не удалась: {error}", "text_cache_error", logging.WARNING)
 
     def put(self, rel: str, size: int, mtime: float, fmt: str, text: str) -> None:
         """Сохраняет текст, в том числе пустой: «текста нет» у скана — дорогой результат, который тоже нужно помнить."""
@@ -6663,20 +6764,192 @@ class TextCache:
         except sqlite3.Error as error:
             say(f"кэш текста: очистка не удалась: {error}", "text_cache_error", logging.WARNING)
 
+    def marks(self, kind: str) -> dict[str, tuple[str, str]]:
+        """Отметки вида kind: ключ → (stamp, data). Ошибка SQLite — пусто: режим просто проверит всё заново."""
+        try:
+            with self.lock:
+                rows = self.conn.execute("SELECT key, stamp, data FROM marks WHERE kind = ?", (kind,)).fetchall()
+        except sqlite3.Error as error:
+            say(f"кэш текста: чтение отметок не удалось: {error}", "text_cache_error", logging.WARNING)
+            return {}
+        return {key: (stamp, data) for key, stamp, data in rows}
+
+    def put_marks(self, kind: str, rows: list[tuple[str, str, str]]) -> None:
+        """Записывает отметки (ключ, stamp, data) одной транзакцией; существующие ключи заменяются."""
+        if rows:
+            self._transaction("INSERT OR REPLACE INTO marks (kind, key, stamp, data) VALUES (?, ?, ?, ?)",
+                              [(kind, key, stamp, data) for key, stamp, data in rows], "запись отметок")
+
+    def drop_marks(self, kind: str, keys: list[str]) -> None:
+        """Удаляет отметки вида kind по ключам одной транзакцией."""
+        if keys:
+            self._transaction("DELETE FROM marks WHERE kind = ? AND key = ?", [(kind, key) for key in keys], "удаление отметок")
+
+    def _transaction(self, sql: str, params: list[tuple[Any, ...]], what: str) -> None:
+        """Все строки пачки — одной транзакцией. Ошибка откатывает пачку целиком и не останавливает режим."""
+        try:
+            with self.lock:
+                self.conn.execute("BEGIN")
+                try:
+                    self.conn.executemany(sql, params)
+                    self.conn.execute("COMMIT")
+                except sqlite3.Error:
+                    if self.conn.in_transaction:
+                        self.conn.execute("ROLLBACK")
+                    raise
+        except sqlite3.Error as error:
+            say(f"кэш текста: {what} не удалась: {error}", "text_cache_error", logging.WARNING)
+
     def close(self) -> None:
         with self.lock:
+            for reader in self.readers:
+                reader.close()
+            self.readers.clear()
             self.conn.close()
 
 
-def shingles(text: str) -> tuple[int, set[int], bool]:
-    """Число слов и хэши шинглов по 5 слов. У длинных текстов — выборка хэшей с остатком 0 по модулю 4: фильтр один
-    для всех файлов, поэтому доля «шинглы младшего в старшем» оценивается без смещения, а памяти вчетверо меньше."""
+class MarkWriter:
+    """Накопление отметок одного вида и запись пачками по batch строк: одна транзакция на пачку, а не на файл.
+    Потокобезопасен: add вызывают рабочие потоки. Прерванный прогон теряет не больше одной пачки (см. flush в finally)."""
+
+    def __init__(self, cache: TextCache, kind: str, batch: int) -> None:
+        self.cache = cache
+        self.kind = kind
+        self.batch = batch
+        self.rows: list[tuple[str, str, str]] = []
+        self.lock = threading.Lock()
+
+    def add(self, key: str, stamp: str, data: str = "") -> None:
+        with self.lock:
+            self.rows.append((key, stamp, data))
+            if len(self.rows) < self.batch:
+                return
+            rows, self.rows = self.rows, []
+        self.cache.put_marks(self.kind, rows)
+
+    def flush(self) -> None:
+        with self.lock:
+            rows, self.rows = self.rows, []
+        self.cache.put_marks(self.kind, rows)
+
+
+SHINGLE_POOL_MIN = 100_000  # символов: тексты короче считаются на месте, передача в процесс не окупается
+
+
+def shingles(text: str, sample: int = 1) -> tuple[int, set[int], bool]:
+    """Число слов и хэши шинглов по 5 слов. Хэш шингла — hash() кортежа 64-битных хэшей слов (blake2b), а не строк:
+    встроенный hash() строк зависит от PYTHONHASHSEED, у каждого процесса свой, а у ShinglePool процессы свои.
+    У длинных текстов (> 20000 слов) — выборка хэшей с остатком 0 по модулю 4: фильтр один для всех файлов, поэтому доля
+    «шинглы младшего в старшем» оценивается без смещения, а памяти вчетверо меньше. sample > 1 — дополнительная выборка
+    с остатком 0 по модулю sample (для dedup-folders: FOLDER_SAMPLE)."""
     words = re.findall(r"[^\W_]+", fold(text))
-    hashes = {hash(tuple(words[i:i + 5])) for i in range(max(len(words) - 4, 0))}
+    ids = {w: int.from_bytes(hashlib.blake2b(w.encode("utf-8", "surrogatepass"), digest_size=8).digest())
+           for w in set(words)}
+    codes = [ids[w] for w in words]
+    hashes = {hash(tuple(codes[i:i + 5])) for i in range(max(len(words) - 4, 0))}
     sampled = len(words) > 20000
     if sampled:
         hashes = {h for h in hashes if h % 4 == 0}
+    if sample > 1:
+        hashes = {h for h in hashes if h % sample == 0}
     return len(words), hashes, sampled
+
+
+POOL_READERS: dict[str, sqlite3.Connection] = {}  # соединения процесса пула с кэшем текста: одно на процесс
+
+
+def cached_shingles(db_path: str, rel: str, size: int, mtime: float, fmt: str,
+                    sample: int) -> tuple[int, tuple[int, set[int], bool]] | None:
+    """Выполняется в процессе пула: текст читается прямо из кэша, минуя главный процесс (иначе он распаковывает и
+    пересылает каждую книгу). Возвращает rowid и шинглы; None — записи по пути нет или она не читается: такой файл
+    обычным порядком обработает TextCache.get, он же сообщит об ошибке."""
+    try:
+        conn = POOL_READERS.get(db_path)
+        if conn is None:
+            conn = POOL_READERS[db_path] = sqlite3.connect(f"{Path(db_path).as_uri()}?mode=ro", uri=True, timeout=10)
+        row = conn.execute(TEXT_CACHE_BY_PATH, (rel, size, mtime - TEXT_CACHE_MTIME_TOLERANCE,
+                                                mtime + TEXT_CACHE_MTIME_TOLERANCE, fmt)).fetchone()
+        return None if row is None else (row[0], shingles(zlib.decompress(row[1]).decode("utf-8"), sample))
+    except (sqlite3.Error, zlib.error, UnicodeDecodeError):
+        return None
+
+
+class ShinglePool:
+    """Шинглы длинных текстов в процессах: разбор слов и хэширование держат GIL, потоки здесь не ускоряют.
+    Без пула (enabled=False, --path, мониторинг внутри serve) и для коротких текстов — на месте. forkserver, а не fork:
+    fork из многопоточного процесса небезопасен (замки могут остаться захваченными). Процессы стартуют при первом submit.
+    count зовут из многих потоков."""
+
+    def __init__(self, workers: int, enabled: bool) -> None:
+        self.lock = threading.Lock()
+        self.executor: ProcessPoolExecutor | None = None  # владелец процессов: закрывается в __exit__ даже после сбоя
+        self.pool: ProcessPoolExecutor | None = None  # None — расчёт на месте
+        if enabled:
+            try:
+                self.executor = ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("forkserver"))
+            except OSError as error:
+                say(f"пул шинглов выключен: {error}", "shingle_pool_off", logging.WARNING)
+            else:
+                self.pool = self.executor
+
+    def __enter__(self) -> ShinglePool:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        if self.executor is not None:
+            self.executor.shutdown(wait=True, cancel_futures=True)
+
+    def count(self, text: str, sample: int = 1) -> tuple[int, set[int], bool]:
+        if len(text) >= SHINGLE_POOL_MIN:
+            done: tuple[int, set[int], bool] | None = self._run(shingles, text, sample)
+            if done is not None:
+                return done
+        return shingles(text, sample)
+
+    def cached(self, cache: TextCache, rel: str, size: int, mtime: float, fmt: str,
+               sample: int = 1) -> tuple[int, set[int], bool] | None:
+        """Шинглы книги, текст которой есть в кэше; None — пула нет или записи нет (тогда обычный порядок)."""
+        found: tuple[int, tuple[int, set[int], bool]] | None = self._run(cached_shingles, str(cache.path), rel, size, mtime,
+                                                                       fmt, sample)
+        if found is None:
+            return None
+        cache.used(found[0], rel)
+        return found[1]
+
+    def _run(self, fn: Callable[..., Any], *args: Any) -> Any:
+        """fn в процессе пула; None — пула нет или процессы упали: пул выключается, вызывающий считает сам."""
+        pool = self.pool  # читается один раз: другой поток может выключить пул
+        if pool is None:
+            return None
+        try:
+            return pool.submit(fn, *args).result()
+        except (BrokenExecutor, OSError) as error:
+            with self.lock:
+                if self.pool is not None:
+                    say(f"пул шинглов выключен, расчёт на месте: {error}", "shingle_pool_off", logging.WARNING)
+                    self.pool = None
+            return None
+
+
+def book_shingles(cfg: dict[str, Any], run: NightRun, cache: TextCache | None, hasher: ShinglePool,
+                  item: tuple[str, int, float], fmt: str, sample: int = 1) -> tuple[int, set[int], bool]:
+    """Число слов и шинглы книги для dedup и dedup-folders: текст из кэша, иначе из файла (и в кэш)."""
+    rel, size, mtime = item
+    if cache is not None:
+        ready = hasher.cached(cache, rel, size, mtime, fmt, sample)
+        if ready is not None:
+            run.count("text_cache_hit")
+            return ready
+    text = cache.get(rel, size, mtime, fmt) if cache is not None else None
+    if text is not None:
+        run.count("text_cache_hit")
+    else:
+        with tempfile.TemporaryDirectory(prefix="books_library-dedup-") as tmp_name:
+            text = book_text(cfg, run.root / rel, fmt, Path(tmp_name))
+        if cache is not None:
+            cache.put(rel, size, mtime, fmt, text)
+            run.count("text_cache_miss")
+    return hasher.count(text, sample)
 
 
 def is_author_folder(folder: str, authors: list[str]) -> bool:
@@ -6778,26 +7051,17 @@ def dedup(cfg: dict[str, Any], dry_run: bool = False, path: str | None = None, w
         members = []
         # признак «сконвертирован» читается только для групп из двух и более epub
         epub_group = sum(metas[index]["fmt"] == "epub" for index in group) >= 2
-        with tempfile.TemporaryDirectory(prefix="books_library-dedup-") as tmp_name:
-            for index in group:
-                rel, size, mtime = files[index]
-                fmt = metas[index]["fmt"]
-                converted = epub_group and fmt == "epub" and epub_converted(root / rel)
-                try:
-                    text = cache.get(rel, size, mtime, fmt) if cache is not None else None
-                    if text is None:
-                        text = book_text(cfg, root / rel, fmt, Path(tmp_name))
-                        if cache is not None:
-                            cache.put(rel, size, mtime, fmt, text)
-                            run.count("text_cache_miss")
-                    else:
-                        run.count("text_cache_hit")
-                    words, shingle_set, sampled = shingles(text)
-                except (OSError, ValueError, KeyError, zipfile.BadZipFile, EOFError, subprocess.TimeoutExpired) as error:
-                    words, shingle_set, sampled = 0, set(), False
-                    run.record("no-text", rel, reason=f"{type(error).__name__}: {error}")
-                members.append({"path": rel, "fmt": fmt, "size": size, "words": words, "sh": shingle_set, "sampled": sampled,
-                                "authors": metas[index]["authors"], "converted": converted})
+        for index in group:
+            rel, size, _mtime = files[index]
+            fmt = metas[index]["fmt"]
+            converted = epub_group and fmt == "epub" and epub_converted(root / rel)
+            try:
+                words, shingle_set, sampled = book_shingles(cfg, run, cache, hasher, files[index], fmt)
+            except (OSError, ValueError, KeyError, zipfile.BadZipFile, EOFError, subprocess.TimeoutExpired) as error:
+                words, shingle_set, sampled = 0, set(), False
+                run.record("no-text", rel, reason=f"{type(error).__name__}: {error}")
+            members.append({"path": rel, "fmt": fmt, "size": size, "words": words, "sh": shingle_set, "sampled": sampled,
+                            "authors": metas[index]["authors"], "converted": converted})
         members.sort(key=lambda m: (FORMAT_RANK.get(m["fmt"], 5), m["converted"], -m["words"], -m["size"]))
         # копии одной книги в папках её соавторов — не дубли: в группу не входят (счётчик coauthor-copy)
         unique_members: list[dict[str, Any]] = []
@@ -6840,7 +7104,10 @@ def dedup(cfg: dict[str, Any], dry_run: bool = False, path: str | None = None, w
             results.append({"key": min(files[i][0] for i in group), "status": status, "members": members})
 
     try:
-        parallel(iter(candidates), one, workers or cfg["workers"], run)
+        # с --path пул не нужен: так режим вызывает и мониторинг внутри serve, а процессы там оставлять нельзя
+        full = run.target.resolve() == root.resolve()
+        with epub_converted_marks(cache if full else None), ShinglePool(workers or cfg["workers"], full) as hasher:
+            parallel(iter(candidates), one, workers or cfg["workers"], run)
     finally:
         if cache is not None:
             cache.prune(cfg["text_cache_mb"])
@@ -6886,30 +7153,25 @@ def group_member(item: dict[str, Any], role: str, keeper: str = "", quarantine: 
 
 
 def text_item(cfg: dict[str, Any], root: Path, cache: TextCache | None, known: dict[str, sqlite3.Row], run: NightRun,
-              item: tuple[str, int, float]) -> dict[str, Any] | None:
-    """Текст и шинглы одного файла папки (вызывается параллельно). Многофайловый zip — None: это не книга."""
-    rel, size, mtime = item
+              item: tuple[str, int, float], hasher: ShinglePool, several_epub: bool) -> dict[str, Any] | None:
+    """Текст и шинглы одного файла папки (вызывается параллельно). Многофайловый zip — None: это не книга.
+    several_epub — в папке две и более epub: признак epub_converted понадобится dedup_folder, читается здесь, в потоке.
+    Сбой чтения записывается в reason: папка с непрочитанной книгой не помечается проверенной."""
+    rel, size, _mtime = item
     fmt = split_name(rel)[1]
     words, shingle_set, reason = 0, set(), ""
     try:
         fmt = item_meta(root, known, item)["fmt"]
         if fmt == "zip":
             return None
-        text = cache.get(rel, size, mtime, fmt) if cache is not None else None
-        if text is None:
-            with tempfile.TemporaryDirectory(prefix="books_library-dedup-folders-") as tmp_name:
-                text = book_text(cfg, root / rel, fmt, Path(tmp_name))
-            if cache is not None:
-                cache.put(rel, size, mtime, fmt, text)
-                run.count("text_cache_miss")
-        else:
-            run.count("text_cache_hit")
-        words, hashes, _sampled = shingles(text)
-        shingle_set = {h for h in hashes if h % FOLDER_SAMPLE == 0}
+        if several_epub and fmt == "epub":
+            epub_converted(root / rel)  # результат — в EPUB_CONVERTED_CACHE
+        words, shingle_set, _sampled = book_shingles(cfg, run, cache, hasher, item, fmt, FOLDER_SAMPLE)
     except (OSError, ValueError, KeyError, zipfile.BadZipFile, EOFError, subprocess.TimeoutExpired) as error:
         reason = f"{type(error).__name__}: {error}"
     except Exception as error:  # noqa: BLE001 — правило: режим не останавливается из-за одного файла
-        run.record("failed", rel, reason=f"{type(error).__name__}: {error}")
+        reason = f"{type(error).__name__}: {error}"
+        run.record("failed", rel, reason=reason)
     run.tick()
     return {"path": rel, "fmt": fmt, "size": size, "words": words, "s": shingle_set, "reason": reason,
             "role": "kept", "coverage": None, "keeper": "", "quarantine": ""}
@@ -7225,17 +7487,60 @@ def enrich_epub(cfg: dict[str, Any], dry_run: bool = False, path: str | None = N
     return run.finish({"walk_errors": errors[:200]})
 
 
+def folder_stamp(cfg: dict[str, Any], books: list[tuple[str, int, float]]) -> str:
+    """Отпечаток папки для отметок: состав (путь, размер, mtime), правила и предел читалки. Совпал — папка не менялась."""
+    payload = json.dumps([DEDUP_FOLDER_RULES, cfg["reader_max_mb"], sorted(books)], ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def folder_known_keys(db_path: str) -> set[str]:
+    """Ключи групп folder:… из dup_groups. Таблица есть с миграции v2; без базы или со старой схемой — пусто."""
+    if not Path(db_path).is_file():
+        return set()
+    with closing(connect(db_path, readonly=True)) as conn:
+        if conn.execute("PRAGMA user_version").fetchone()[0] < 2:
+            return set()
+        return {row[0] for row in conn.execute("SELECT key FROM dup_groups WHERE key LIKE 'folder:%'")}
+
+
+def folder_mark_valid(data: str, known_keys: set[str]) -> bool:
+    """Отметка годна, если все похожие группы папки ещё есть в БД. Они пропадают при пересборке БД: тогда папка
+    пересчитывается и группы возвращаются. Повреждённый JSON — отметки нет."""
+    try:
+        keys = json.loads(data)
+    except json.JSONDecodeError:
+        return False
+    return isinstance(keys, list) and all(isinstance(key, str) and key in known_keys for key in keys)
+
+
+def folder_settled(texts: list[dict[str, Any]]) -> bool:
+    """Результат устойчив: все тексты прочитаны, без дублей, переносов и отложенных замен epub. Только такую папку
+    можно пометить проверенной; прочие пересчитываются в следующем прогоне."""
+    return all(not t["reason"] and (t["role"] == "similar" or (t["role"] == "kept" and not t["keeper"])) for t in texts)
+
+
+def folder_group_is_stale(book: str, full: bool, unchanged: set[str], processed: set[str]) -> bool:
+    """Группа похожей книги book подлежит замене: при полном прогоне — если папка не пропущена как неизменённая (в том
+    числе исчезнувшая); при --path (папка бывает и вложенной) — если книга лежит в пересчитанной папке."""
+    if full:
+        return book.split("/", 1)[0] not in unchanged
+    return any(book.startswith(f"{folder}/") for folder in processed)
+
+
 def dedup_folders(cfg: dict[str, Any], dry_run: bool = False, path: str | None = None, workers: int | None = None,
                   out: Callable[[str], None] = print) -> dict[str, Any]:
     """Дубли внутри каждой папки автора: папки верхнего уровня книг независимо, «_…» и «.…» пропускаются; с --path —
     только указанная папка. Правила — в mark_roles и dedup_folder. Дубли уходят в карантин duplicate/, связи переносятся
     на оставленную книгу. Группы — в dup_groups: auto по папке с дублями, similar по каждой похожей книге. Папка больше
-    DEDUP_FOLDER_MAX книг пропускается. Группы обычного dedup не трогаются."""
+    DEDUP_FOLDER_MAX книг пропускается. Группы обычного dedup не трогаются. Папка, не менявшаяся с прошлого прогона
+    (отметка в кэше: состав, правила и живые похожие группы), пропускается. Группы похожих книг пересчитанных папок
+    заменяются; пропущенных — сохраняются. Полный прогон заменяет и группы исчезнувших папок."""
     run = NightRun(cfg, "dedup-folders", dry_run, path, out)
     root = run.root
     if not run.target.resolve().is_relative_to(root.resolve()):
         raise ConfigError("dedup-folders: --path должен быть внутри каталога книг")
-    if run.target.resolve() == root.resolve():
+    full = run.target.resolve() == root.resolve()
+    if full:
         with os.scandir(root) as entries:
             names = sorted(e.name for e in entries if e.is_dir(follow_symlinks=False)
                            and not e.name.startswith(("_", ".")) and e.name not in SKIP_DIRS)
@@ -7246,46 +7551,96 @@ def dedup_folders(cfg: dict[str, Any], dry_run: bool = False, path: str | None =
         folders = [run.target]
     known = known_books(cfg)
     cache = TextCache.open(cfg)  # один раз на прогон; кэш восстановим и работает в dry-run, как у dedup
+    marks: dict[str, tuple[str, str]] = {}
+    known_keys: set[str] = set()
+    if cache is not None:
+        marks = cache.marks("dedup-folders")
+        known_keys = folder_known_keys(cfg["db_path"])
+    settled: list[tuple[str, str, str]] = []  # новые отметки: пишутся после групп в БД
     errors: list[str] = []
     results: list[dict[str, Any]] = []
+    unchanged: set[str] = set()  # папки верхнего уровня, пропущенные как неизменённые
+    processed: set[str] = set()  # папки, пересчитанные в этом прогоне
     folders_done = files_total = 0
+    n_workers = workers or cfg["workers"]
     try:
-        with ThreadPoolExecutor(max_workers=workers or cfg["workers"]) as pool:
-            for folder in folders:
-                folder_rel = run.rel(folder)
-                books = [(f"{folder_rel}/{rel}", size, mtime) for rel, size, mtime in iter_book_files(folder, errors)]
-                if not books:
-                    continue
-                if len(books) > DEDUP_FOLDER_MAX:
-                    run.record("folder-too-large", folder_rel, files=len(books))
-                    continue
-                texts = [t for t in pool.map(lambda item: text_item(cfg, root, cache, known, run, item), books)
-                         if t is not None]
+        # Пул процессов для шинглов: только при полном прогоне (см. ShinglePool); закрывается после потоков, которые его зовут.
+        with (epub_converted_marks(cache if full else None), ShinglePool(n_workers, full) as hasher,
+              ThreadPoolExecutor(max_workers=n_workers) as pool):
+
+            def prepared() -> Iterator[tuple[Path, str, int, str, list[Future[dict[str, Any] | None]]]]:
+                """Папки по порядку с уже запущенным чтением текстов: впереди сравниваемой — до DEDUP_FOLDER_AHEAD книг.
+                Сравнение папки трогает только её файлы, поэтому опережение решений не меняет."""
+                window: deque[tuple[Path, str, int, str, list[Future[dict[str, Any] | None]]]] = deque()
+                ahead = 0
+                for folder in folders:
+                    folder_rel = run.rel(folder)
+                    books = [(f"{folder_rel}/{rel}", size, mtime) for rel, size, mtime in iter_book_files(folder, errors)]
+                    if not books:
+                        continue
+                    if len(books) > DEDUP_FOLDER_MAX:
+                        run.record("folder-too-large", folder_rel, files=len(books))
+                        continue
+                    stamp = folder_stamp(cfg, books)
+                    mark = marks.get(str(folder))
+                    if mark is not None and mark[0] == stamp and folder_mark_valid(mark[1], known_keys):
+                        run.count("unchanged")
+                        unchanged.add(folder_rel)
+                        continue
+                    several_epub = sum(split_name(rel)[1] == "epub" for rel, _size, _mtime in books) >= 2
+                    futures = [pool.submit(text_item, cfg, root, cache, known, run, item, hasher, several_epub) for item in books]
+                    window.append((folder, folder_rel, len(books), stamp, futures))
+                    ahead += len(books)
+                    while ahead > DEDUP_FOLDER_AHEAD:
+                        ahead -= window[0][2]
+                        yield window.popleft()
+                yield from window
+
+            for folder, folder_rel, count, stamp, futures in prepared():
+                texts = [t for t in (future.result() for future in futures) if t is not None]
                 folders_done += 1
-                files_total += len(books)
+                files_total += count
+                processed.add(folder_rel)
                 say(f"dedup-folders: {folder_rel}: книг {len(texts)}", "progress")
                 groups, pairs = dedup_folder(run, folder_rel, texts)
                 if pairs and not dry_run:
                     run.stats["relinked"] = run.stats.get("relinked", 0) + relink(cfg["db_path"], pairs)
                 results.extend(groups)
+                if folder_settled(texts):
+                    similar = [g["key"] for g in groups if g["status"] == "similar"]
+                    settled.append((str(folder), stamp, json.dumps(similar, ensure_ascii=False)))
+        if not dry_run:
+            migrate_database(cfg["db_path"], out=out)
+            with closing(connect(cfg["db_path"])) as conn, conn:
+                resolved = {r[0] for r in conn.execute("SELECT key FROM dup_groups WHERE status='resolved'")}
+                # похожие группы папок заменяются у пересчитанных папок (полный прогон — и у исчезнувших), у пропущенных
+                # сохраняются; auto-группы папок и группы обычного dedup — история, не трогаются
+                stale: list[tuple[int]] = []
+                for gid, key in conn.execute(
+                        "SELECT id, key FROM dup_groups WHERE status = 'similar' AND key LIKE 'folder:%'").fetchall():
+                    if folder_group_is_stale(key[len("folder:"):], full, unchanged, processed):
+                        stale.append((gid,))
+                conn.executemany("DELETE FROM dup_groups WHERE id = ?", stale)
+                for group in results:
+                    if group["status"] == "similar" and group["key"] in resolved:
+                        continue
+                    gid = conn.execute("INSERT INTO dup_groups(key, status, created) VALUES (?,?,?)",
+                                       (group["key"], group["status"], time.time())).lastrowid
+                    conn.executemany("INSERT OR IGNORE INTO dup_members VALUES (?,?,?,?,?,?,?,?,?)",
+                                     [(gid, m["path"], m["fmt"], m["size"], m["words"], m["coverage"], m["role"], m["keeper"],
+                                       m["quarantine"]) for m in group["members"]])
+            # Только после групп и только в боевом прогоне: иначе следующий запуск (мониторинг: dry-run, затем боевой)
+            # пропустил бы папку, а её группы в БД остались бы прежними.
+            if cache is not None:
+                cache.put_marks("dedup-folders", settled)
+        # отметки исчезнувших папок убираются только по полному прогону без ошибок обхода: иначе список папок неполон
+        if cache is not None and full and not errors:
+            current = {str(folder) for folder in folders}
+            cache.drop_marks("dedup-folders", [key for key in marks if key not in current])
     finally:
         if cache is not None:
             cache.prune(cfg["text_cache_mb"])
             cache.close()
-    if not dry_run:
-        migrate_database(cfg["db_path"], out=out)
-        with closing(connect(cfg["db_path"])) as conn, conn:
-            resolved = {r[0] for r in conn.execute("SELECT key FROM dup_groups WHERE status='resolved'")}
-            # заменяются только similar-группы папок; auto-группы папок и группы обычного dedup — история, не трогаются
-            conn.execute("DELETE FROM dup_groups WHERE status = 'similar' AND key LIKE 'folder:%'")
-            for group in results:
-                if group["status"] == "similar" and group["key"] in resolved:
-                    continue
-                gid = conn.execute("INSERT INTO dup_groups(key, status, created) VALUES (?,?,?)",
-                                   (group["key"], group["status"], time.time())).lastrowid
-                conn.executemany("INSERT OR IGNORE INTO dup_members VALUES (?,?,?,?,?,?,?,?,?)",
-                                 [(gid, m["path"], m["fmt"], m["size"], m["words"], m["coverage"], m["role"], m["keeper"],
-                                   m["quarantine"]) for m in group["members"]])
     run.stats["groups"] = len(results)
     run.stats["similar_groups"] = sum(g["status"] == "similar" for g in results)
     result = run.finish({"walk_errors": errors[:200], "groups": results})
@@ -7294,7 +7649,8 @@ def dedup_folders(cfg: dict[str, Any], dry_run: bool = False, path: str | None =
             if conn.execute("PRAGMA user_version").fetchone()[0] >= SCHEMA_COLLECTIONS:
                 report_collections(rebuild_collections(conn), out)
     s = run.stats
-    out(f"dedup-folders: папок {folders_done}, файлов {files_total}, дублей {s.get('duplicate', 0)}, "
+    out(f"dedup-folders: папок {folders_done}, файлов {files_total}, без изменений {s.get('unchanged', 0)}, "
+        f"дублей {s.get('duplicate', 0)}, "
         f"похожих {s.get('similar', 0)}, без текста {s.get('no-text', 0)}, слишком больших папок {s.get('folder-too-large', 0)}, "
         f"переименовано {s.get('renamed', 0)}; кэш текста: попаданий {s.get('text_cache_hit', 0)}, "
         f"промахов {s.get('text_cache_miss', 0)}")
