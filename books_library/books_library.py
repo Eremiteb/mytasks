@@ -4918,10 +4918,7 @@ def reflow(cfg: dict[str, Any], dry_run: bool = False, path: str | None = None,
             run.record("skipped", full, reason="больше reader_max_mb")
             return
         try:
-            if full.name.lower().endswith(".epub"):
-                clean = _reflow_epub(run, full)
-            else:
-                clean = _reflow_txt(run, full)
+            clean = _reflow_epub(run, full) if full.name.lower().endswith(".epub") else _reflow_txt(run, full)
         except (OSError, ValueError, KeyError, zipfile.BadZipFile, EOFError) as error:
             run.record("error", full, reason=f"{type(error).__name__}: {error}")
             return
