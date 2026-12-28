@@ -58,6 +58,9 @@ conf/*
 !conf/*.conf.example
 !conf/check_mytasks.requirements
 
+# Парсер квитанций ЖКУ перенесён на сервер; на рабочей машине могли остаться база, PDF и пароль (ПДн)
+/utility_bills/
+
 # Local project directories (exclude from GitHub)
 /music_downloader-dev/
 /newline_to_space/

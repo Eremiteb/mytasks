@@ -18,7 +18,7 @@ Red Hat и др.), обязательно обновляет систему, п�
 mytasks не нужен; оставшиеся от прежней установки строки crontab удаляются).
 Таблица состояния — `check_mytasks.sh --status`.
 
-Базы SQLite (`system_monitor/system_monitor.db`, `music_downloader/music_downloader.db`, `utility_bills/utility_bills.db`, `books_library/books_library.db`) создаёт `check_mytasks.sh` — задания «база данных» после venv — сразу в текущей схеме. При переносе с другой машины сначала на старой машине скопируйте прежние базы командой `sqlite3 <база> ".backup '<копия>'"` и положите копии по тем же путям ДО первого запуска `check_mytasks.sh` и таймеров; иначе создадутся пустые базы и история (опросы, список скачанного, квитанции) начнётся заново. Существующую базу `check_mytasks.sh` приводит к текущей схеме теми же командами `--migrate-db`.
+Базы SQLite (`system_monitor/system_monitor.db`, `music_downloader/music_downloader.db`, `books_library/books_library.db`) создаёт `check_mytasks.sh` — задания «база данных» после venv — сразу в текущей схеме. При переносе с другой машины сначала на старой машине скопируйте прежние базы командой `sqlite3 <база> ".backup '<копия>'"` и положите копии по тем же путям ДО первого запуска `check_mytasks.sh` и таймеров; иначе создадутся пустые базы и история (опросы, список скачанного) начнётся заново. Существующую базу `check_mytasks.sh` приводит к текущей схеме теми же командами `--migrate-db`.
 
 ## Лицензия
 
@@ -46,7 +46,6 @@ mytasks не нужен; оставшиеся от прежней установ
 - `getip.conf.example`;
 - `log_template.conf.example`;
 - `music_downloader.conf.example`;
-- `utility_bills.conf.example`;
 - `sources.conf.example`;
 - `split_by_dash.conf.example`, `split_by_dash.keep.conf.example`;
 - `stratactl.conf.example`;
@@ -385,7 +384,7 @@ journalctl --user -u check-backups.service -n 20
 2. **Обязательно обновляет систему** штатной командой своего семейства (столбец «Обновление системы»; одно повышение прав) — до любых изменений. Если обновление не удалось или для ОС не поддерживается, пакеты в этом запуске не ставятся (в rolling-дистрибутивах установка без обновления — неподдерживаемое частичное обновление), остальные проверки идут. После обновления ядра или при флаге `/run/reboot-required` скрипт напоминает о перезагрузке. В режимах `--status`, `--no-create` и без терминала/окон без `--yes` обновление не выполняется; `GARUDA_UPDATE="no"` — на Garuda чистый `pacman -Syu` вместо `garuda-update`.
 3. Затем прописывает себя в автозагрузку: user-юнит `check-mytasks.service` при входе в графический сеанс первым шагом запускает `check-store-mount.sh` (проверка точек монтирования из `/etc/fstab`), затем `check_mytasks.sh --no-create --notify` (таблица в журнале и уведомление о проблемах).
 4. Записывает каталог mytasks — каталог, откуда запущен скрипт, — в `conf/check_mytasks.conf` (`MYTASKS_DIR`). Если репозиторий перенесён и каталог в конфиге другой, предупреждает и предлагает обновить его, а затем и все юниты.
-5. При первом запуске (нет `conf/check_mytasks.conf`) проводит мастер всех отсутствующих конфигов по `conf/*.conf.example`, `music_downloader/*.json.example`, `utility_bills/*.json.example` и `books_library/*.json.example` (кроме `cloud_backup_qnap.conf`): окна `zenity` (без него — `kdialog`), без графики — вопросы в терминале. Описание каждого значения берётся из комментариев примера, значения по умолчанию — из примера с подстановкой `@MYTASKS_DIR@`/`@HOME@`. Строки примера без изменений копируются как есть (`${HOME}` и т.п. сохраняются).
+5. При первом запуске (нет `conf/check_mytasks.conf`) проводит мастер всех отсутствующих конфигов по `conf/*.conf.example`, `music_downloader/*.json.example` и `books_library/*.json.example` (кроме `cloud_backup_qnap.conf`): окна `zenity` (без него — `kdialog`), без графики — вопросы в терминале. Описание каждого значения берётся из комментариев примера, значения по умолчанию — из примера с подстановкой `@MYTASKS_DIR@`/`@HOME@`. Строки примера без изменений копируются как есть (`${HOME}` и т.п. сохраняются).
 6. Проверяет зависимости — все обязательные, ставятся без вопросов, в том числе с `--yes` (неприменимые к машине отсекают условия `family:`/`fs:`/`cmd:`) — и ставит пакеты менеджером своего семейства одним запросом прав.
 7. Проверяет задания и для каждого отсутствующего или неработающего выводит предупреждение с описанием и вопрос «создать?»: «да» — создаёт, «нет» — ничего не меняет и в этом запуске больше не спрашивает.
 
@@ -407,14 +406,13 @@ journalctl --user -u check-backups.service -n 20
 | `enable-linger` | linger | `loginctl enable-linger` пользователя: user-службы (запись эфира) работают с загрузки, без входа в сеанс |
 | `beufm-recorder` | работа службы | запись эфира идёт: лог `logs/beufm_recorder-*.jsonl` обновлялся не позже 20 мин назад и без ошибок, иначе `systemctl --user restart` |
 | `music-downloader.timer` | user-юнит | `music_downloader.sh` ежедневно в 21:00, пропущенный запуск — после загрузки |
-| `utility-bills.timer` | user-юнит | `utility_bills.sh` 20-го числа в 22:00, пропущенный запуск — после загрузки: квитанции ЖКУ из почты в SQLite |
 | `books-library.service` | user-юнит | `books_library/books_library.py serve` постоянно: веб-интерфейс библиотеки книг на 127.0.0.1:8090 |
 | `books-library-rework.timer` | user-юнит | `books_library/books_library.py scan` ежедневно в 04:30 и через 10 мин после каждой загрузки, пропущенный запуск — после загрузки: индексация каталога книг |
 | `host-checks.timer` | user-юнит | `getip.sh` и `btrfs_monitor.sh` через 5 мин после загрузки и каждые 6 ч (00/06/12/18 ч), пропущенный — после загрузки; сбой одной проверки не мешает другой |
-| `crontab` | старый cron | в crontab нет строк `music_downloader.sh`, `sources.sh`, `btrfs_monitor.sh`, `getip.sh`, `utility_bills.sh` (иначе — второй, параллельный запуск); исправление — удаление строк вместе с комментарием `# mytasks:` |
-| `conf/check_backups.conf`, `conf/sources.conf`, `music_downloader/music_downloader.json`, `utility_bills/utility_bills.json`, `books_library/books_library.json` | конфиг | создаются мастером |
-| `music_downloader/venv`, `utility_bills/venv` | venv | `music_downloader/setup_venv.sh`, `utility_bills/setup_venv.sh` |
-| `system_monitor/system_monitor.db`, `music_downloader/music_downloader.db`, `utility_bills/utility_bills.db`, `books_library/books_library.db` | база данных (`db`) | проверка — `<команда> --dry-run` (`system_monitor.sh --migrate-db`, `music_downloader.py --migrate-db`, `utility_bills.sh --migrate-db`, `books_library/books_library.py --migrate-db`): строка `[dry-run] будет:` — база отсутствует или устарела (ВНИМАНИЕ), иначе OK со «схема vN»; исправление — `<команда>` от пользователя; нет исполняемого файла — ВНИМАНИЕ, при исправлении «не создана: нет …» |
+| `crontab` | старый cron | в crontab нет строк `music_downloader.sh`, `sources.sh`, `btrfs_monitor.sh`, `getip.sh` (иначе — второй, параллельный запуск); исправление — удаление строк вместе с комментарием `# mytasks:` |
+| `conf/check_backups.conf`, `conf/sources.conf`, `music_downloader/music_downloader.json`, `books_library/books_library.json` | конфиг | создаются мастером |
+| `music_downloader/venv` | venv | `music_downloader/setup_venv.sh` |
+| `system_monitor/system_monitor.db`, `music_downloader/music_downloader.db`, `books_library/books_library.db` | база данных (`db`) | проверка — `<команда> --dry-run` (`system_monitor.sh --migrate-db`, `music_downloader.py --migrate-db`, `books_library/books_library.py --migrate-db`): строка `[dry-run] будет:` — база отсутствует или устарела (ВНИМАНИЕ), иначе OK со «схема vN»; исправление — `<команда>` от пользователя; нет исполняемого файла — ВНИМАНИЕ, при исправлении «не создана: нет …» |
 | `strata.service`, `stratactl` | user-юнит, ссылка | движок Strata: `strata.service` на 127.0.0.1:8083 (если есть `~/.local/src/strata/build-q4lite/strata`); ссылка `~/.local/bin/stratactl` — если есть каталог `~/.local/src/strata` |
 
 Шаблоны юнитов и автозапуска лежат в `systemd/` (`systemd/*.service|timer` — системные, `systemd/user/` — пользовательские, `systemd/autostart/` — XDG autostart) и содержат плейсхолдер `@MYTASKS_DIR@`; установленный файл, отличающийся от отрисованного шаблона (старая версия или другой каталог), отмечается «отличается» и предлагается к обновлению. Порядок между заданиями задан `After=`: `sources.service` начинается после `music-downloader.service`, `check-backups.service` — после `sources.service` (действует и когда оба таймера догоняют пропуск сразу после загрузки). Таймеры включаются с `--now`, сервисы входа в сеанс — только `enable`.
@@ -944,32 +942,6 @@ journalctl --user -u sources.service
 
 ---
 
-### `utility_bills.sh`
-
-Квитанции ЖКУ: заходит в почтовый ящик (IMAP, только чтение), в указанной папке ищет письма с
-указанных отправителей (`search.from` — массив email), скачивает PDF-квитанции «Единый платёжный документ» Астана ЕРЦ, распознаёт их
-(страница — картинка без текста: `pdfimages` + `tesseract` по ячейкам таблицы) и записывает все
-данные — шапку, каждую услугу, показания, тарифы по ступеням, суммы и результаты проверок — в
-SQLite `utility_bills/utility_bills.db` с представлениями для отчётов и графиков. PDF хранится в
-базе как BLOB, рядом сохраняются метаданные исходного файла и письма. Обработанные письма
-запоминаются и при следующих запусках пропускаются. Выполняются сверки строк, тарифов и «Итого»;
-результаты проверки могут потребовать ручного просмотра.
-
-```bash
-./utility_bills.sh --check            # конфигурация, tesseract (rus, kaz, eng), pdfimages
-./utility_bills.sh --dry-run          # план: что будет скачано и записано; ничего не меняет
-./utility_bills.sh                    # почта → PDF → БД
-./utility_bills.sh --file ~/A000123456-2026-*.PDF   # импорт уже скачанных квитанций
-```
-
-**Настройки:** обёртка — `conf/utility_bills.conf` (`PYTHON_BIN`, `VENV_PATH`, `CRON_LOG`),
-программа — `utility_bills/utility_bills.json` (ящик, папка, отправители, БД, OCR, ступени
-тарифа). **Расписание:** `systemd/user/utility-bills.timer` — 20-го числа в 22:00,
-`Persistent=true` (ставит `check_mytasks.sh`). **Логи:** `logs/utility_bills-*.jsonl` (обёртка),
-`logs/utility_bills_engine-*.jsonl` (программа), вывод — `logs/cron_execution.log`; в `--dry-run`
-план печатается в терминал. Подробно — [README проекта](utility_bills/README.md), CI —
-`.github/workflows/utility-bills.yml`.
-
 ### `books_library`
 
 Домашняя библиотека книг `/mnt/copy/Books`: движок `books_library/books_library.py` (только
@@ -1021,7 +993,6 @@ python3 books_library/books_library.py serve                         # веб-и
 | `books_library/books_library.py` | Python 3 (только стандартная библиотека, без venv); `djvulibre` (`ddjvu`, `djvused`, `djvutxt`) и `calibre` (`ebook-convert`) — просмотр DjVu и прочих форматов в браузере; `pandoc` и LibreOffice (`convert`, в т. ч. MHT; ставит `check_mytasks.sh`), `unrtf`, `antiword`, `catdoc`, `wvText` (запасные пути `convert`) |
 | `lowercase_ext.sh` | Bash, `find`, `mv` |
 | `music_downloader.sh` | Bash, Python 3, локальный проект `music_downloader/`; после успеха — `split_by_dash.sh` |
-| `utility_bills.sh` | Bash, Python 3 (venv: numpy, pillow), `tesseract` с языками rus/kaz/eng, `pdfimages` (poppler) |
 | `sources.sh` | POSIX shell, `rsync`, `xargs`, `7z` (для строк `7z`) |
 | `split_by_dash.sh` | POSIX shell, `find`, `mv`, `sed`, `gawk` |
 | `system_monitor.sh` | Bash, `smartctl` (root), `jq`, `sqlite3`, `lsblk`, `findmnt`; опц.: `sensors`, `nvidia-smi`, `notify-send` |
@@ -1034,7 +1005,7 @@ python3 books_library/books_library.py serve                         # веб-и
 после пуша; состав проверок и порядок чтения результата — в разделе
 «Валидация» [`ai-md/mytasks.md`](ai-md/mytasks.md), не дублируются здесь. Инструменты
 проверки на рабочую машину не ставятся: `pytest` и `ruff` для загрузчика —
-в `music_downloader/requirements-ci.txt`, `utility_bills/requirements-ci.txt` и `books_library/requirements-ci.txt`, которые использует только CI.
+в `music_downloader/requirements-ci.txt` и `books_library/requirements-ci.txt`, которые использует только CI.
 
 Кратко: `tests/` — по Bats-файлу на актуальный корневой скрипт плюс общий
 `all_scripts_syntax.bats` (синтаксис каждого корневого `*.sh` и `stratactl/*.sh` по шебангу); внешние
@@ -1044,10 +1015,10 @@ python3 books_library/books_library.py serve                         # веб-и
 `.github/workflows/shellcheck.yml` (ShellCheck `error`+`style`+`-o all`, Ruff `stratactl/strata_bench.py`, синтаксис
 `bash -n`/`sh -n`, сканер небракетированных `$VAR`, `py_compile` (корневые и `stratactl/*.py`) — только
 при изменении `*.sh`/`*.py`), `.github/workflows/music-downloader.yml` (Ruff и
-pytest загрузчика на Python 3.14), `.github/workflows/utility-bills.yml` (Ruff и pytest `utility_bills/`), `.github/workflows/books-library.yml` (Ruff и pytest `books_library/`) и `.github/workflows/security-scan.yml`
+pytest загрузчика на Python 3.14), `.github/workflows/books-library.yml` (Ruff и pytest `books_library/`) и `.github/workflows/security-scan.yml`
 (Semgrep, Trivy, OSV-Scanner, Gitleaks, CodeQL; еженедельно и на push/PR).
 
 Версии инструментов CI закреплены: `shellcheck-py==0.11.0.1` из PyPI (ставится через `pipx`), `semgrep==1.183.0`,
 bats-core — тег `v1.11.1`; ruff в `shellcheck.yml` (для `stratactl`) — `ruff==0.17.0`, в `requirements-ci.txt`
-загрузчика — `ruff>=0.17.0`, у `utility_bills` — `>=0.17.0,<0.18`. У всех workflows на верхнем уровне
+загрузчика — `ruff>=0.17.0`. У всех workflows на верхнем уровне
 `permissions: contents: read`.
