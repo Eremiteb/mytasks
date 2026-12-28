@@ -1254,9 +1254,9 @@ def _history_segments(
         gap = same_key and any(last["valid_to"] < month < row["month"] for month in bill_months)
         if last is not None and same_key and not gap and abs(last[value_field] - row[value_field]) < 1e-9:
             last.update(valid_to=row["month"], last_bill_id=row["bill_id"], bills_count=last["bills_count"] + 1)
-            for field in carry_fields:
-                if row[field] is not None:
-                    last[field] = row[field]
+            for name in carry_fields:
+                if row[name] is not None:
+                    last[name] = row[name]
             continue
         if last is not None and same_key:
             last["is_current"] = 0
