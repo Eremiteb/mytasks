@@ -439,6 +439,56 @@ def test_repair_tariff_not_applied_when_price_already_matches():
     assert "tariff_repaired" not in row.raw
 
 
+def split_item(quantity, accrued, price, unit="тг/кВт*ч"):
+    return item(quantity=quantity, accrued=accrued, tariffs=[bp.TariffTier(tier=1, price=price)], tariff_unit=unit)
+
+
+def test_tariff_split_explains_mid_month_change():
+    # 5 × 28.12 + 6 × 31.19 = 327.74: тариф сменился в середине месяца, печатается только новая цена.
+    row = split_item(11.0, 327.74, 31.19)
+    assert bp.check_tariff(row, SETTINGS, None, 28.12) is True
+    assert row.expected_accrued == 327.74
+    assert row.raw["tariff_split"] == [[5, 28.12], [6, 31.19]]
+    assert row.tariffs[0].price == 31.19
+
+
+def test_tariff_split_second_example():
+    row = split_item(4.0, 102.13, 27.93)
+    assert bp.check_tariff(row, SETTINGS, None, 23.13) is True
+    assert row.raw["tariff_split"] == [[2, 23.13], [2, 27.93]]
+
+
+def test_tariff_split_needs_previous_price():
+    row = split_item(11.0, 327.74, 31.19)
+    assert bp.check_tariff(row, SETTINGS, None) is False
+    assert "tariff_split" not in row.raw
+
+
+def test_tariff_split_not_applied_to_unexplained_accrued():
+    row = split_item(11.0, 330.00, 31.19)
+    assert bp.check_tariff(row, SETTINGS, None, 28.12) is False
+    assert "tariff_split" not in row.raw
+
+
+def test_tariff_split_only_for_volume_units():
+    row = split_item(11.0, 327.74, 31.19, unit="тг/чел")
+    assert bp.check_tariff(row, SETTINGS, None, 28.12) is False
+    assert "tariff_split" not in row.raw
+
+
+def test_tariff_split_needs_clear_price_step():
+    # Разница 0.19 меньше 20 допусков (0.065 каждый): совпадение может быть случайным.
+    row = split_item(11.0, 5 * 31.00 + 6 * 31.19, 31.19)
+    assert bp.check_tariff(row, SETTINGS, None, 31.00) is False
+    assert "tariff_split" not in row.raw
+
+
+def test_tariff_split_needs_whole_quantity():
+    row = split_item(10.5, round(5.5 * 28.12 + 5 * 31.19, 2), 31.19)
+    assert bp.check_tariff(row, SETTINGS, None, 28.12) is False
+    assert "tariff_split" not in row.raw
+
+
 def test_table_header_date_below_labels():
     # Подписи («на»/«за») не требуются: дата стоит строкой ниже подписи.
     bill = bp.Bill()

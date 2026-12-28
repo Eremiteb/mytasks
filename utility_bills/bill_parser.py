@@ -21,7 +21,7 @@ import shutil
 import subprocess
 import tempfile
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
@@ -38,9 +38,11 @@ Settings = dict[str, Any]
 OcrFunc = Callable[..., str]
 # Ячейка таблицы: (первая колонка, последняя колонка, x0, x1).
 Cell = tuple[int, int, int, int]
+# (лицевой счёт, месяц квитанции) → {услуга: прежняя цена} из предыдущей квитанции (см. _split_tariff).
+PreviousPrices = Callable[[str, str], Mapping[str, float]]
 
 # Версия алгоритма разбора: пишется в БД, чтобы после улучшений перепарсить старые квитанции (--reparse).
-PARSER_VERSION = 3
+PARSER_VERSION = 4
 
 # Колонки таблицы услуг слева направо (12 колонок между 13 вертикальными линиями строки заголовка).
 COLUMNS = (
@@ -173,6 +175,11 @@ MAX_CELL_VARIANTS = 64
 MAX_COMBOS_CHECKED = 4096
 # Ремонт строки (_repair_row): не больше альтернатив на денежную колонку (у денежной ячейки 3 прочтения).
 MAX_REPAIR_OPTIONS = 4
+# Единицы, в которых количество — объём: по ним смена тарифа в середине месяца считается по объёму.
+VOLUME_UNITS = frozenset({"кВт*ч", "м3"})
+# Смена тарифа в середине месяца (_split_tariff): разница цен должна быть не меньше стольких допусков,
+# иначе случайная сумма «объяснилась» бы сменой тарифа.
+TARIFF_SPLIT_MIN_STEP = 20
 
 TIER_NAMES = ("Минимальный", "Средний", "Максимальный")
 
@@ -1194,12 +1201,16 @@ def _tariff_tolerance(quantity: float, price: float, settings: Settings) -> floa
     return quantity * 0.005 + price * 0.005 + settings["checksum_tolerance"]
 
 
-def check_tariff(item: BillItem, settings: Settings, residents: int | None) -> bool | None:
+def check_tariff(
+    item: BillItem, settings: Settings, residents: int | None, previous_price: float | None = None
+) -> bool | None:
     """Начислено = кол-во × цена; при нескольких ценах — по ступеням. Возвращает True/False/None (нечем проверить).
 
     Цена и количество напечатаны с округлением до сотых (фактически 24.8124 тг, 2.7689 Гкал), поэтому
     допуск (_tariff_tolerance) — половина копейки цены на объём плюс половина сотой количества на цену,
     плюс копейка суммы.
+    `previous_price` — прежняя цена услуги из предыдущей квитанции: при одной цене по ней проверяется смена
+    тарифа в середине месяца (_split_tariff). Многоступенчатые цены её не используют.
     """
     if item.quantity is None or item.accrued is None or not item.tariffs:
         return None
@@ -1212,6 +1223,8 @@ def check_tariff(item: BillItem, settings: Settings, residents: int | None) -> b
         item.tariff_check_ok = abs(item.expected_accrued - item.accrued) <= tolerance
         if not item.tariff_check_ok:
             _repair_tariff(item, settings)
+        if not item.tariff_check_ok:
+            _split_tariff(item, previous_price, settings)
         return item.tariff_check_ok
     bounds, _scale = tier_bounds(settings, residents)
     if len(bounds) != len(prices):
@@ -1248,6 +1261,29 @@ def _repair_tariff(item: BillItem, settings: Settings) -> None:
             item.tariff = f"{variant[0]:.2f}" + (f" {item.tariff_unit}" if item.tariff_unit else "")
             item.expected_accrued, item.tariff_check_ok = expected, True
             item.raw["tariff_repaired"] = [old, variant[0]]
+            return
+
+
+def _split_tariff(item: BillItem, previous_price: float | None, settings: Settings) -> None:
+    """Тариф сменился в середине месяца: начислено = прежняя цена × часть объёма + новая × остаток.
+    В квитанции напечатана только новая цена, поэтому пробуем разбиения целого объёма на две части.
+    Цену не меняем: решение — в raw["tariff_split"] и примечании квитанции, предупреждения нет."""
+    if previous_price is None or quantity_unit(item.tariff_unit) not in VOLUME_UNITS:
+        return
+    if not float(item.quantity).is_integer() or item.quantity < 2:
+        return
+    quantity = int(item.quantity)
+    price = item.tariffs[0].price
+    # Количество целое, поэтому допуск — только округление цены до сотых на весь объём.
+    tolerance = item.quantity * 0.005 + settings["checksum_tolerance"]
+    # Если цены почти равны, случайная сумма совпала бы с разбиением: такой «тариф» не принимаем.
+    if abs(price - previous_price) < TARIFF_SPLIT_MIN_STEP * tolerance:
+        return
+    for old_quantity in range(1, quantity):
+        expected = round(old_quantity * previous_price + (quantity - old_quantity) * price, 2)
+        if abs(expected - item.accrued) <= tolerance:
+            item.expected_accrued, item.tariff_check_ok = expected, True
+            item.raw["tariff_split"] = [[old_quantity, previous_price], [quantity - old_quantity, price]]
             return
 
 
@@ -1342,11 +1378,16 @@ def format_features(page_size: tuple[int, int], grid: Grid, items: list[BillItem
 
 
 def parse_bill(
-    pdf_path: Path | str, settings: Settings | None = None, ocr: OcrFunc = run_tesseract, pdf_name: str | None = None
+    pdf_path: Path | str,
+    settings: Settings | None = None,
+    ocr: OcrFunc = run_tesseract,
+    pdf_name: str | None = None,
+    previous_prices: PreviousPrices | None = None,
 ) -> Bill:
     """Полный разбор PDF-квитанции → Bill. Сбой формата или OCR — BillParseError.
 
     `pdf_name` — исходное имя вложения (для сверки счёта и месяца), если файл лежит под другим именем.
+    `previous_prices` — цены услуг из предыдущей квитанции счёта (для смены тарифа в середине месяца).
     """
     settings = {**DEFAULT_SETTINGS, **(settings or {})}
     pdf_path = Path(pdf_path)
@@ -1371,6 +1412,7 @@ def parse_bill(
     if not bill.account or not bill.period:
         raise BillParseError("не распознаны лицевой счёт или месяц квитанции")
 
+    previous = previous_prices(bill.account, bill.period) if previous_prices is not None else {}
     bill.items_sum = round(sum(item.to_pay or 0.0 for item in items), 2)
     if bill.total is None:
         bill.warnings.append("не распознана строка «Итого»")
@@ -1383,7 +1425,7 @@ def parse_bill(
     _bounds, scale = tier_bounds(settings, bill.residents)
     bill.tier_residents = scale if settings["tier_bounds_per_resident"] else None
     for item in items:
-        result = check_tariff(item, settings, bill.residents)
+        result = check_tariff(item, settings, bill.residents, previous.get(item.service) if item.sub_row == 0 else None)
         if result is True:
             bill.tariff_checks_ok += 1
         elif result is False:
@@ -1402,6 +1444,12 @@ def parse_bill(
         if item.raw.get("tariff_repaired"):
             old, new = item.raw["tariff_repaired"]
             bill.notes.append(f"строка {item.position} «{item.service}»: тариф {old} → {new} по проверке «кол-во × цена»")
+        if item.raw.get("tariff_split"):
+            (first, first_price), (second, second_price) = item.raw["tariff_split"]
+            bill.notes.append(
+                f"строка {item.position} «{item.service}»: тариф сменился в середине месяца: "
+                f"{first} × {first_price:.2f} + {second} × {second_price:.2f} = {item.expected_accrued:.2f}"
+            )
         if not item.known_service and item.sub_row == 0:
             bill.warnings.append(f"услуга строки {item.position} не опознана: «{item.service_raw}»")
         if item.row_check_ok is False:

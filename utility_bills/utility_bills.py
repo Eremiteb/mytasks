@@ -958,6 +958,21 @@ class Database:
         rows = self._query("bills", "SELECT * FROM bills WHERE account = ? AND period = ?", (account, period))
         return rows[0] if rows else None
 
+    def previous_prices(self, account: str, period: str) -> dict[str, float]:
+        """Цены услуг из ближайшей более ранней квитанции того же счёта — для смены тарифа в середине месяца.
+        Услуга с разными ценами в одной квитанции (несколько строк) не попадает: прежняя цена неоднозначна."""
+        rows = self._query(
+            "bills",
+            "SELECT i.service, i.tariff_value FROM bill_items i JOIN bills b ON b.id = i.bill_id "
+            "WHERE b.account = ? AND b.period = (SELECT MAX(period) FROM bills WHERE account = ? AND period < ?) "
+            "AND i.sub_row = 0 AND i.tariff_value IS NOT NULL",
+            (account, account, period),
+        )
+        prices: dict[str, set[float]] = {}
+        for row in rows:
+            prices.setdefault(row["service"], set()).add(row["tariff_value"])
+        return {service: next(iter(values)) for service, values in prices.items() if len(values) == 1}
+
     def all_bills(self) -> list[sqlite3.Row]:
         return self._query("bills", "SELECT * FROM bills ORDER BY period")
 
@@ -1123,7 +1138,7 @@ class Database:
             unit = bp.quantity_unit(row["tariff_unit"]) if row["kind"] == "quantity" else None
             # Объём (кВт·ч, м³) — по счётчику или расчётный (ОДН) — меняется каждый месяц; норматив — площадь,
             # человек. Второе число подъячейки — не объём счётчика («2» у водоотведения), поэтому норматив.
-            volume = unit in VOLUME_UNITS or (row["metered"] and row["kind"] == "quantity")
+            volume = unit in bp.VOLUME_UNITS or (row["metered"] and row["kind"] == "quantity")
             normative = int(not volume)
             quantities.append({**dict(row), "unit": unit, "normative": normative})
         segments = _history_segments(quantities, ("service", "kind"), "value", ("unit", "normative"), months)
@@ -1217,9 +1232,6 @@ class Database:
                     stats["errors"],
                 ),
             )
-
-
-VOLUME_UNITS = frozenset({"кВт*ч", "м3"})
 
 
 def _history_segments(
@@ -1350,7 +1362,8 @@ PARSE_CRASH_ERRORS: tuple[type[BaseException], ...] = (ValueError, TypeError, Lo
 def _parse(ctx: RunContext, path: Path, file_name: str) -> tuple[Any | None, str | None]:
     """Разбор PDF: (квитанция, None) или (None, текст ошибки); ошибка уже записана в лог."""
     try:
-        return bp.parse_bill(path, ctx.config["ocr"], pdf_name=file_name), None
+        # sqlite3.Error здесь не перехватывается (не входит в ошибки разбора): она уйдёт в process_pdf_isolated.
+        return bp.parse_bill(path, ctx.config["ocr"], pdf_name=file_name, previous_prices=ctx.db.previous_prices), None
     except bp.BillParseError as error:
         ctx.say(f"{bp.mask_digits(file_name)}: не разобран: {error}", event="parse_failed", level=logging.ERROR, detail=bp.mask_digits(str(path)))
         return None, str(error)

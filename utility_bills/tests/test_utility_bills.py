@@ -196,6 +196,64 @@ def test_read_only_database_without_file(tmp_path):
     assert not (tmp_path / "missing.db").exists()
 
 
+def priced_bill(account, month, *services):
+    """Квитанция счёта с услугами (название, цена): для прежних цен следующей квитанции."""
+    bill = fake_bill(period=month)
+    bill.account = account
+    bill.items = [
+        bp.BillItem(position=position, sub_row=0, service=name, service_raw=name, tariff_value=price)
+        for position, (name, price) in enumerate(services, 1)
+    ]
+    return bill
+
+
+def test_previous_prices_come_from_nearest_earlier_bill_of_same_account(tmp_path):
+    ub.migrate_database(tmp_path / "bills.db", out=noop)
+    with ub.Database(tmp_path / "bills.db") as db:
+        save(db, tmp_path, priced_bill("0000123456", "2026-08", ("Электроэнергия", 28.12)), "a")
+        save(db, tmp_path, priced_bill("0000123456", "2026-09", ("Электроэнергия", 29.0)), "b")
+        save(db, tmp_path, priced_bill("0000123456", "2026-10", ("Электроэнергия", 31.19)), "c")
+        save(db, tmp_path, priced_bill("0000999999", "2026-09", ("Электроэнергия", 99.0)), "d")  # другой счёт
+        assert db.previous_prices("0000123456", "2026-10") == {"Электроэнергия": 29.0}
+        assert db.previous_prices("0000123456", "2026-09") == {"Электроэнергия": 28.12}
+        assert db.previous_prices("0000123456", "2026-08") == {}
+
+
+def test_previous_prices_skip_service_with_several_prices(tmp_path):
+    ub.migrate_database(tmp_path / "bills.db", out=noop)
+    with ub.Database(tmp_path / "bills.db") as db:
+        bill = priced_bill(
+            "0000123456", "2026-09", ("Электроэнергия", 28.12), ("Электроэнергия", 31.19), ("Водоотведение", 50.0)
+        )
+        save(db, tmp_path, bill, "a")
+        # Электроэнергия встречается с двумя ценами: прежняя цена неоднозначна, в словарь не попадает.
+        assert db.previous_prices("0000123456", "2026-10") == {"Водоотведение": 50.0}
+
+
+def test_previous_prices_without_database(tmp_path):
+    db = ub.Database(tmp_path / "missing.db", read_only=True)
+    assert db.previous_prices("0000123456", "2026-10") == {}
+    assert not (tmp_path / "missing.db").exists()
+
+
+def test_parse_gets_previous_prices_of_account(tmp_path, monkeypatch):
+    config = ub.load_config(write_config(tmp_path), noop)
+    ub.migrate_database(config["db_path"], out=noop)
+    received = []
+
+    def fake_parse(path, _settings=None, pdf_name=None, previous_prices=None, **_kw):
+        received.append(previous_prices("0000123456", "2026-10"))
+        return fake_bill(period="2026-10")
+
+    monkeypatch.setattr(ub.bp, "parse_bill", fake_parse)
+    with ub.Database(config["db_path"]) as db:
+        save(db, tmp_path, priced_bill("0000123456", "2026-09", ("Электроэнергия", 28.12)), "a")
+        ctx = ub.RunContext(config=config, db=db, say=ub.Reporter())
+        bill, error = ub._parse(ctx, tmp_path / "A000123456-2026-10.PDF", "A000123456-2026-10.PDF")
+    assert error is None and bill is not None
+    assert received == [{"Электроэнергия": 28.12}]
+
+
 # ---------------------------------------------------------------------------
 # Почта (поддельный IMAP)
 # ---------------------------------------------------------------------------
