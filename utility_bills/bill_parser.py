@@ -846,9 +846,10 @@ LAST_DIGIT_CONFUSIONS = {6: (0, 9), 5: (9,)}
 
 
 def _accrued_digit_options(item: BillItem, accrued: float, settings: Settings) -> list[float]:
-    """«Начислено» с исправленной последней цифрой (LAST_DIGIT_CONFUSIONS) — только если оно ближе к
-    кол-во × цена, чем прочитанное, и совпадает с ним с точностью до округления цены (полкопейки на единицу
-    объёма). Полный допуск тарифа (_tariff_tolerance) не годится: он учитывает и округление количества, у
+    """«Начислено» с исправленной последней цифрой (LAST_DIGIT_CONFUSIONS) — только если оно
+    совпадает с кол-во × цена с точностью до округления цены (полкопейки на единицу объёма). Быть ближе к
+    тарифу, чем прочитанное, оно не обязано: 8 × 19.28 = 154.24, напечатано 154.20, прочитано 154.26; выбор
+    между ними делает правило строки «К оплате» (_repair_row). Полный допуск тарифа (_tariff_tolerance) не годится: он учитывает и округление количества, у
     отопления это ±18 тг, и любая цифра «подтвердилась» бы (2024-03: 10608.75 → 10608.79 вместо перерасчёта
     118.16 → 118.19). Без тарифа подтверждения нет: в другой ячейке такая же замена «объяснила» бы и
     настоящее расхождение квитанции (2023-07: пеня 1.2 вместо 1.23 у ЕРЦ)."""
@@ -860,7 +861,7 @@ def _accrued_digit_options(item: BillItem, accrued: float, settings: Settings) -
     options = []
     for digit in LAST_DIGIT_CONFUSIONS.get(cents % 10, ()):
         value = (cents - cents % 10 + digit) / 100
-        if abs(value - expected) < abs(accrued - expected) and abs(value - expected) <= tolerance:
+        if abs(value - expected) <= tolerance:
             options.append(value)
     return sorted(options, key=lambda value: abs(value - expected))
 

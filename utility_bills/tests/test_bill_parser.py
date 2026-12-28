@@ -597,9 +597,9 @@ def test_repair_row_limits_options_per_column():
     assert row.row_check_ok is False and row.accrued == 10.0 and "repaired" not in row.raw
 
 
-def digit_row(accrued, to_pay, price=None):
+def digit_row(accrued, to_pay, price=None, quantity=14.0):
     tariffs = [bp.TariffTier(tier=1, price=price)] if price is not None else []
-    row = item(quantity=14.0, accrued=accrued, to_pay=to_pay, tariffs=tariffs)
+    row = item(quantity=quantity, accrued=accrued, to_pay=to_pay, tariffs=tariffs)
     values = {
         "accrued": {"text": f"{accrued:.2f}", "variants": [(accrued,)]},
         "to_pay": {"text": f"{to_pay:.2f}", "variants": [(to_pay,)]},
@@ -622,8 +622,15 @@ def test_repair_row_keeps_digit_without_tariff():
     assert row.row_check_ok is False and row.accrued == 323.76
 
 
-def test_repair_row_rejects_digit_farther_from_tariff():
-    # 14 × 23.12 = 323.68: замена 6 → 9 уводит от тарифа — не применяется.
+def test_repair_row_fixes_last_digit_within_tariff_rounding():
+    # 8 × 19.28 = 154.24: прочитанные 154.26 ближе к тарифу, но «К оплате» 154.20 и допуск подтверждают 0.
+    row = digit_row(154.26, 154.20, price=19.28, quantity=8.0)
+    assert row.row_check_ok is True and row.accrued == 154.20
+    assert row.raw["repaired"] == {"accrued": [154.26, 154.20]}
+
+
+def test_repair_row_rejects_digit_outside_tariff_rounding():
+    # 14 × 23.12 = 323.68: 323.79 вне допуска округления цены — замена 6 → 9 не применяется.
     row = digit_row(323.76, 323.79, price=23.12)
     assert row.row_check_ok is False and row.accrued == 323.76
 
