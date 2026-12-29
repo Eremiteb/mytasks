@@ -8,7 +8,7 @@
 
 Источники навыков и хуков — `agent-skills/model-routing/`, `agent-skills/best-practices/`, `agent-skills/infosec/`, `agent-skills/music-library-merge/`, `agent-skills/trim-ai-docs/`, `agent-skills/mytasks-change/` и `agent-skills/pc-diagnostics/`. Новые запрошенные навыки и хуки сначала регистрируются в `ai-md/skills.md`, для навыков проекта затем добавляются в установщик и тесты, для внешних пакетов — ставятся штатно без копирования в Git.
 
-Остальные пользовательские навыки (`graphify`, `perplexity-web-research`, `ponytail`, `security-best-practices`) ставятся нативно в пользовательские каталоги каждой платформы из доверенного источника; содержимое внешних пакетов в публичный репозиторий не копируется. Исключение: `ponytail`, `perplexity-web-research` и `security-best-practices` в Claude Code не ставятся. Их назначение и порядок распространения описаны в `ai-md/skills.md`.
+Внешний навык `graphify` ставится нативно в пользовательские каталоги каждой платформы из доверенного источника; содержимое внешних пакетов в публичный репозиторий не копируется. Назначение внешних навыков и список тех, что не ставятся, — в `ai-md/skills.md`.
 
 Два поведения хуков ставятся всем доступным агентам: проверка меток модели у шагов плана и напоминание о `model-routing` перед каждым запросом. Claude Code использует `PreToolUse` (`mcp__ccd_turn__update_plan`, метки `[Haiku]`/`[Opus]`) и `UserPromptSubmit` в `~/.claude/settings.json`. Codex использует `PreToolUse` (`update_plan`) и `UserPromptSubmit` в `~/.codex/hooks.json`; после установки новые хуки нужно просмотреть и доверить им через `/hooks` или Settings → Hooks. Gemini CLI использует `BeforeTool` (`write_todos`) и `BeforeAgent` в `~/.gemini/settings.json`; эти хуки начнут работать после установки CLI.
 
