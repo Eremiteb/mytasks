@@ -151,16 +151,16 @@ else
     fi
 fi
 
-# Код 2 — загрузчик остановился штатно: кончилось место в папке download_paths
-# (или ошибка настроек, она уже записана в лог движка). Уже скачанное всё равно
-# раскладываем, иначе файлы копятся в _cloud до первого запуска с кодом 0.
-if [[ ${PYTHON_EXIT_CODE} -eq 2 ]]; then
-    log_json "WARN" "downloader_stopped" "Загрузчик остановлен (лимит места или ошибка настроек, см. лог движка)" "rc=${PYTHON_EXIT_CODE}"
+# Код 3 — папка из download_paths заполнена до лимита: штатная остановка, а не сбой.
+# Уже скачанное раскладываем, иначе файлы копятся в _cloud, и завершаемся успешно.
+if [[ ${PYTHON_EXIT_CODE} -eq 3 ]]; then
+    log_json "WARN" "folder_full" "Папка назначения заполнена, новые треки не скачиваются (какая — в логе движка)" "rc=${PYTHON_EXIT_CODE}"
+    PYTHON_EXIT_CODE=0
 elif [[ ${PYTHON_EXIT_CODE} -ne 0 ]]; then
     log_json "ERROR" "downloader_failed" "Загрузчик завершился с ошибкой" "rc=${PYTHON_EXIT_CODE}"
 fi
 
-if [[ ${PYTHON_EXIT_CODE} -eq 0 || ${PYTHON_EXIT_CODE} -eq 2 ]]; then
+if [[ ${PYTHON_EXIT_CODE} -eq 0 ]]; then
     SPLIT_SCRIPT="${SCRIPT_DIR}/split_by_dash.sh"
     if [[ -f "${SPLIT_SCRIPT}" ]]; then
         log_json "INFO" "split_start" "Запуск сортировщика" "${SPLIT_SCRIPT}"

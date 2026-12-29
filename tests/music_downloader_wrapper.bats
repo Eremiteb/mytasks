@@ -45,7 +45,21 @@ EOF
   [ ! -e "$TMP_DIR/split_called" ]
 }
 
-@test "exit code 2 (limit stop) still runs split_by_dash.sh and is a warning" {
+@test "exit code 3 (folder full) is handled: sorter runs, warning is logged, status is 0" {
+  cat > "$TMP_DIR/music_downloader/music_downloader.py" <<'EOF'
+import sys
+sys.exit(3)
+EOF
+
+  rm -f "$TMP_DIR/split_called"
+  run env MYTASKS_LOG_DIR="$TMP_DIR/test_logs" bash "$TMP_DIR/music_downloader.sh"
+
+  [ "$status" -eq 0 ]
+  [ -e "$TMP_DIR/split_called" ]
+  grep -q '"event":"folder_full","level":"warn"' "$TMP_DIR"/test_logs/music_downloader-*.jsonl
+}
+
+@test "exit code 2 (config error) is returned and skips split script" {
   cat > "$TMP_DIR/music_downloader/music_downloader.py" <<'EOF'
 import sys
 sys.exit(2)
@@ -55,7 +69,7 @@ EOF
   run bash "$TMP_DIR/music_downloader.sh"
 
   [ "$status" -eq 2 ]
-  [ -e "$TMP_DIR/split_called" ]
+  [ ! -e "$TMP_DIR/split_called" ]
 }
 
 @test "dry-run does not start downloader and runs sorter with --dry-run" {
@@ -140,14 +154,14 @@ EOF
   grep -Fxq -- "$TMP_DIR/Music removed" "$TMP_DIR/music_downloader/dedup_args"
 }
 
-@test "dedup also runs after downloader exit code 2 (limit stop)" {
+@test "dedup also runs after downloader exit code 3 (folder full)" {
   write_dedup_conf "$TMP_DIR/My Music" "$TMP_DIR/Music removed"
-  write_downloader_stub 2
+  write_downloader_stub 3
   write_dedup_stub 0
 
   run bash "$TMP_DIR/music_downloader.sh"
 
-  [ "$status" -eq 2 ]
+  [ "$status" -eq 0 ]
   [ -f "$TMP_DIR/music_downloader/dedup_args" ]
 }
 

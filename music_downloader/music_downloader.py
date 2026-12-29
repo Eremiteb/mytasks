@@ -502,26 +502,35 @@ def get_dir_size_bytes(path):
     return total_size
 
 
+# Код завершения «папка назначения заполнена»: штатная остановка, а не сбой настроек (код 2).
+EXIT_FOLDER_FULL = 3
+
+
+class DownloadLimitExceeded(OSError):
+    """Трек не помещается хотя бы в одну из общих папок."""
+
+
 def check_paths_and_limits(download_paths, s_name):
-    """Проверка существования папок и лимитов."""
+    """Проверка папок до запуска: True — каталога нет; заполненная папка — DownloadLimitExceeded."""
+    # Сначала все каталоги: заполненная папка не должна скрыть отсутствие другой.
     for folder in download_paths:
-        path = folder["path"]
-        if not os.path.isdir(path):
+        if not os.path.isdir(folder["path"]):
             logger.error(
-                f"КРИТИЧЕСКАЯ ОШИБКА: Целевой каталог {path} не найден.",
+                f"КРИТИЧЕСКАЯ ОШИБКА: Целевой каталог {folder['path']} не найден.",
                 extra={"site": s_name},
             )
             return True
+    for folder in download_paths:
+        path = folder["path"]
         limit_mb = folder.get("max_size_mb", 1024)
         current_size = get_dir_size_bytes(path)
         logger.info(
             f"Статус {path}: {current_size / 1048576:.2f}/{limit_mb} МиБ", extra={"site": s_name}
         )
         if current_size >= limit_mb * 1048576:
-            logger.error(
-                f"КРИТИЧЕСКАЯ ОШИБКА: Превышен лимит в {path}.", extra={"site": s_name}
+            raise DownloadLimitExceeded(
+                f"Лимит папки {path}: занято {current_size / 1048576:.2f} из {limit_mb} МиБ"
             )
-            return True
     return False
 
 
@@ -897,10 +906,6 @@ def _file_sha256(path):
     return digest.hexdigest()
 
 
-class DownloadLimitExceeded(OSError):
-    """Трек не помещается хотя бы в одну из общих папок."""
-
-
 class TrackDownloadError(OSError):
     """Ошибка одного трека (дедлайн или лимит размера файла): остальной запуск продолжается."""
 
@@ -1140,8 +1145,12 @@ def run():
     if not isinstance(download_paths, list) or not download_paths:
         logger.error("В глобальной настройке download_paths нужен непустой список папок")
         raise SystemExit(2)
-    if check_paths_and_limits(download_paths, "system"):
-        raise SystemExit(2)
+    try:
+        if check_paths_and_limits(download_paths, "system"):
+            raise SystemExit(2)
+    except DownloadLimitExceeded as e:
+        logger.warning(f"Загрузка не начата, папка заполнена: {e}", extra={"site": "system"})
+        raise SystemExit(EXIT_FOLDER_FULL) from e
 
     download_max_seconds = number_setting(config, "download_max_seconds", DOWNLOAD_MAX_SECONDS, minimum=1)
     download_max_bytes = int(number_setting(config, "download_max_mb", DOWNLOAD_MAX_MB, minimum=1) * 1048576)
@@ -1364,8 +1373,8 @@ def run():
                             stats["errors"] += 1
                             logger.error(f"Ошибка соединения (код: {r.status_code})", extra={"site": s_name})
                 except DownloadLimitExceeded as e:
-                    logger.error(f"Загрузка остановлена: {e}", extra={"site": s_name})
-                    raise SystemExit(2) from e
+                    logger.warning(f"Загрузка остановлена, папка заполнена: {e}", extra={"site": s_name})
+                    raise SystemExit(EXIT_FOLDER_FULL) from e
                 except Exception as e:
                     stats["errors"] += 1
                     queued_tracks.discard(track_identity(t["artist"], t["title"]))

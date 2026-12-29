@@ -458,7 +458,7 @@ class TestMusicDownloader(unittest.TestCase):
                 self.assertRaises(SystemExit) as error,
             ):
                 music_downloader.run()
-            self.assertEqual(error.exception.code, 2)
+            self.assertEqual(error.exception.code, music_downloader.EXIT_FOLDER_FULL)
             self.assertEqual(scraper.get.call_count, 2)
             self.assertEqual(list(destination.iterdir()), [destination / "Artist - One.mp3"])
             self.assertEqual((destination / "Artist - One.mp3").read_bytes(), b"abc")
@@ -473,7 +473,8 @@ class TestMusicDownloader(unittest.TestCase):
                 {"download_paths": []},
                 {"download_paths": "not a list"},
                 {"download_paths": [{"path": str(Path(root) / "missing")}]},
-                {"download_paths": [{"path": root, "max_size_mb": 0}]},
+                # Заполненная папка не скрывает отсутствие другой: это ошибка настроек.
+                {"download_paths": [{"path": root, "max_size_mb": 0}, {"path": str(Path(root) / "missing")}]},
             ]
             for config in configs:
                 with self.subTest(config=config):
@@ -487,6 +488,27 @@ class TestMusicDownloader(unittest.TestCase):
                         music_downloader.run()
                     self.assertEqual(error.exception.code, 2)
                     create_scraper.assert_not_called()
+
+    def test_run_stops_with_warning_when_folder_is_already_full(self):
+        """Папка заполнена до запуска: отдельный код, предупреждение вместо ошибки, сайты не опрашиваются."""
+        with tempfile.TemporaryDirectory() as root:
+            config_path = Path(root) / "config.json"
+            config_path.write_text(
+                json.dumps({"download_paths": [{"path": root, "max_size_mb": 0}]}), encoding="utf-8"
+            )
+            with (
+                patch.object(music_downloader, "CONFIG_PATH", str(config_path)),
+                patch.object(music_downloader, "setup_logging"),
+                patch.object(music_downloader.logger, "error") as log_error,
+                patch.object(music_downloader.logger, "warning") as log_warning,
+                patch.object(music_downloader.cloudscraper, "create_scraper") as create_scraper,
+                self.assertRaises(SystemExit) as error,
+            ):
+                music_downloader.run()
+            self.assertEqual(error.exception.code, music_downloader.EXIT_FOLDER_FULL)
+            log_error.assert_not_called()
+            log_warning.assert_called_once()
+            create_scraper.assert_not_called()
 
     def test_database_removes_case_insensitive_duplicates(self):
         with tempfile.TemporaryDirectory() as root:
@@ -857,7 +879,7 @@ class TestMusicDownloader(unittest.TestCase):
             self.assertEqual(json.loads(row[5])[0]["limit"], 100 * 1048576)
 
     def test_run_records_exit_code_when_limit_stops_run(self):
-        """Остановка по лимиту папки (код 2) всё равно сохраняет итог запуска в runs."""
+        """Остановка по лимиту папки (код 3) всё равно сохраняет итог запуска в runs."""
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             destination = root / "music"
@@ -886,9 +908,12 @@ class TestMusicDownloader(unittest.TestCase):
                 self.assertRaises(SystemExit) as error,
             ):
                 music_downloader.run()
-            self.assertEqual(error.exception.code, 2)
+            self.assertEqual(error.exception.code, music_downloader.EXIT_FOLDER_FULL)
             with sqlite3.connect(root / "db.sqlite") as conn:
-                self.assertEqual(conn.execute("SELECT exit_code, downloaded FROM runs").fetchone(), (2, 0))
+                self.assertEqual(
+                    conn.execute("SELECT exit_code, downloaded FROM runs").fetchone(),
+                    (music_downloader.EXIT_FOLDER_FULL, 0),
+                )
 
     def test_run_rejects_malformed_search_settings(self):
         """Неверные search_sources / artist_aliases дают код 2 до создания скрапера."""
