@@ -93,7 +93,7 @@ Usage:
   ${SCRIPT_NAME} --dry-run [HOST...]
   ${SCRIPT_NAME} --apply   [HOST...]
 
-Доставляет индекс ai-md (AI.md, skills.md, projects.md, agents/*.md) и навыки model-routing, best-practices, infosec и music-library-merge для Claude Code,
+Доставляет индекс ai-md (AI.md, skills.md, projects.md, common/*.md, agents/*.md) и навыки model-routing, best-practices, infosec, music-library-merge и trim-ai-docs для Claude Code,
 Codex и Gemini CLI на этом устройстве (local) и на удалённых хостах по ssh.
 Навыки mytasks-change и pc-diagnostics — только на этом устройстве (local).
 Подключает нативные хуки проверки плана и напоминания: Claude Code
@@ -126,11 +126,15 @@ encode_ai_doc() {
 # Сценарий, который выполняется на целевом устройстве (stdin у bash -s).
 build_payload() {
   local dry="$1" ai_doc doc_skills doc_projects doc_claude doc_codex doc_gemini
+  local doc_work doc_code doc_access
   local claude_skill agents_skill plan_guard remind
-  local bp_skill infosec_skill infosec_ref mlm_skill change_skill pc_skill
+  local bp_skill infosec_skill infosec_ref mlm_skill change_skill pc_skill trim_skill trim_measure
   ai_doc="$(encode_ai_doc AI.md)"
   doc_skills="$(encode_ai_doc skills.md)"
   doc_projects="$(encode_ai_doc projects.md)"
+  doc_work="$(encode_ai_doc common/work.md)"
+  doc_code="$(encode_ai_doc common/code.md)"
+  doc_access="$(encode_ai_doc common/access.md)"
   doc_claude="$(encode_ai_doc agents/claude.md)"
   doc_codex="$(encode_ai_doc agents/codex.md)"
   doc_gemini="$(encode_ai_doc agents/gemini.md)"
@@ -144,11 +148,14 @@ build_payload() {
   mlm_skill="$(encode_file music-library-merge/SKILL.md)"
   change_skill="$(encode_file mytasks-change/SKILL.md)"
   pc_skill="$(encode_file pc-diagnostics/SKILL.md)"
-  printf 'DRY=%s\nAI_DOC=%s\nDOC_SKILLS=%s\nDOC_PROJECTS=%s\nDOC_CLAUDE=%s\nDOC_CODEX=%s\nDOC_GEMINI=%s\nCLAUDE_SKILL=%s\nAGENTS_SKILL=%s\nPLAN_GUARD=%s\nREMIND=%s\nBP_SKILL=%s\nINFOSEC_SKILL=%s\nINFOSEC_REF=%s\nMLM_SKILL=%s\nCHANGE_SKILL=%s\nPC_SKILL=%s\n' \
+  trim_skill="$(encode_file trim-ai-docs/SKILL.md)"
+  trim_measure="$(encode_file trim-ai-docs/measure.py)"
+  printf 'DRY=%s\nAI_DOC=%s\nDOC_SKILLS=%s\nDOC_PROJECTS=%s\nDOC_CLAUDE=%s\nDOC_CODEX=%s\nDOC_GEMINI=%s\nCLAUDE_SKILL=%s\nAGENTS_SKILL=%s\nPLAN_GUARD=%s\nREMIND=%s\nBP_SKILL=%s\nINFOSEC_SKILL=%s\nINFOSEC_REF=%s\nMLM_SKILL=%s\nCHANGE_SKILL=%s\nPC_SKILL=%s\nTRIM_SKILL=%s\nTRIM_MEASURE=%s\nDOC_WORK=%s\nDOC_CODE=%s\nDOC_ACCESS=%s\n' \
     "${dry}" "${ai_doc}" "${doc_skills}" "${doc_projects}" "${doc_claude}" "${doc_codex}" "${doc_gemini}" \
     "${claude_skill}" "${agents_skill}" "${plan_guard}" "${remind}" \
     "${bp_skill}" "${infosec_skill}" "${infosec_ref}" "${mlm_skill}" \
-    "${change_skill}" "${pc_skill}"
+    "${change_skill}" "${pc_skill}" "${trim_skill}" "${trim_measure}" \
+    "${doc_work}" "${doc_code}" "${doc_access}"
   cat <<'PAYLOAD'
 set -euo pipefail
 put() {
@@ -223,13 +230,15 @@ finally:
 print(f"[готово] подключён хук {event}: {path}")
 PY
 }
-# Навыки best-practices, infosec и music-library-merge — одинаковые для Claude Code и для ~/.agents (Codex, Gemini)
+# Навыки best-practices, infosec, music-library-merge и trim-ai-docs — одинаковые для Claude Code и для ~/.agents (Codex, Gemini)
 skills_common() {
   local base="$1"
   put "${base}/best-practices/SKILL.md" "$BP_SKILL"
   put "${base}/infosec/SKILL.md" "$INFOSEC_SKILL"
   put "${base}/infosec/reference.md" "$INFOSEC_REF"
   put "${base}/music-library-merge/SKILL.md" "$MLM_SKILL"
+  put "${base}/trim-ai-docs/SKILL.md" "$TRIM_SKILL"
+  put "${base}/trim-ai-docs/measure.py" "$TRIM_MEASURE"
   # Навыки рабочей машины на удалённых хостах не нужны
   if [ "$LOCAL" -eq 1 ]; then
     put "${base}/mytasks-change/SKILL.md" "$CHANGE_SKILL"
@@ -272,12 +281,16 @@ if [ -d "$HOME/.gemini" ]; then
     "python3 -I ${HOME}/.gemini/hooks/model-routing-remind.py gemini" model-routing-remind 5000 ""
 fi
 if [ "$found" -eq 1 ]; then
-  put "$HOME/.config/ai-context/AI.md" "$AI_DOC"
+  # Индекс — последним: он ссылается на остальные файлы
+  put "$HOME/.config/ai-context/common/work.md" "$DOC_WORK"
+  put "$HOME/.config/ai-context/common/code.md" "$DOC_CODE"
+  put "$HOME/.config/ai-context/common/access.md" "$DOC_ACCESS"
   put "$HOME/.config/ai-context/skills.md" "$DOC_SKILLS"
   put "$HOME/.config/ai-context/projects.md" "$DOC_PROJECTS"
   put "$HOME/.config/ai-context/agents/claude.md" "$DOC_CLAUDE"
   put "$HOME/.config/ai-context/agents/codex.md" "$DOC_CODEX"
   put "$HOME/.config/ai-context/agents/gemini.md" "$DOC_GEMINI"
+  put "$HOME/.config/ai-context/AI.md" "$AI_DOC"
 fi
 if [ "$found" -eq 0 ]; then echo "[пропуск] нет ~/.claude, ~/.codex, ~/.gemini, ~/.agents"; fi
 PAYLOAD

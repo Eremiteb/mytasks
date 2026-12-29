@@ -15,6 +15,7 @@
 - `best-practices` — лучшие практики инженерии. Источник `agent-skills/best-practices/`. Ставится в `~/.claude/skills` и `~/.agents/skills` на всех устройствах установщика.
 - `infosec` (с `reference.md`) — информационная безопасность. Источник `agent-skills/infosec/`. Ставится туда же.
 - `music-library-merge` — слияние папок библиотеки `/mnt/copy/Music`. Источник `agent-skills/music-library-merge/`. Ставится туда же.
+- `trim-ai-docs` (с `measure.py`) — сокращение md-инструкций для ИИ без потери правил: вес файла, сверка потерь. Источник `agent-skills/trim-ai-docs/`. Ставится туда же.
 - `mytasks-change` — чек-лист завершения правки в mytasks. Источник `agent-skills/mytasks-change/`. Ставится в те же каталоги, но только на рабочей машине.
 - `pc-diagnostics` — диагностика рабочего компьютера: журнал, службы, coredump, диски, звук, принтер. Источник `agent-skills/pc-diagnostics/`. Только на рабочей машине.
 

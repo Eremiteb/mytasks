@@ -12,6 +12,7 @@ setup() {
   cp "$REPO_ROOT/install_agent_skills.sh" "$TMP_DIR/"
   cp "$REPO_ROOT/ai-md/AI.md" "$REPO_ROOT/ai-md/skills.md" "$REPO_ROOT/ai-md/projects.md" "$TMP_DIR/ai-md/"
   mkdir -p "$TMP_DIR/ai-md/agents"
+  cp -r "$REPO_ROOT/ai-md/common" "$TMP_DIR/ai-md/"
   cp "$REPO_ROOT"/ai-md/agents/*.md "$TMP_DIR/ai-md/agents/"
   cp -r "$REPO_ROOT/agent-skills" "$TMP_DIR/"
   chmod +x "$TMP_DIR/install_agent_skills.sh"
@@ -139,12 +140,17 @@ EOF
     cmp "$base/infosec/SKILL.md" "$TMP_DIR/agent-skills/infosec/SKILL.md"
     cmp "$base/infosec/reference.md" "$TMP_DIR/agent-skills/infosec/reference.md"
     cmp "$base/music-library-merge/SKILL.md" "$TMP_DIR/agent-skills/music-library-merge/SKILL.md"
+    cmp "$base/trim-ai-docs/SKILL.md" "$TMP_DIR/agent-skills/trim-ai-docs/SKILL.md"
+    cmp "$base/trim-ai-docs/measure.py" "$TMP_DIR/agent-skills/trim-ai-docs/measure.py"
     cmp "$base/mytasks-change/SKILL.md" "$TMP_DIR/agent-skills/mytasks-change/SKILL.md"
     cmp "$base/pc-diagnostics/SKILL.md" "$TMP_DIR/agent-skills/pc-diagnostics/SKILL.md"
   done
   cmp "$HOME/.config/ai-context/AI.md" "$TMP_DIR/ai-md/AI.md"
   cmp "$HOME/.config/ai-context/skills.md" "$TMP_DIR/ai-md/skills.md"
   cmp "$HOME/.config/ai-context/projects.md" "$TMP_DIR/ai-md/projects.md"
+  for doc in work code access; do
+    cmp "$HOME/.config/ai-context/common/$doc.md" "$TMP_DIR/ai-md/common/$doc.md"
+  done
   for agent in claude codex gemini; do
     cmp "$HOME/.config/ai-context/agents/$agent.md" "$TMP_DIR/ai-md/agents/$agent.md"
   done
@@ -170,6 +176,19 @@ EOF
   [ ! -e "$HOME/.claude/skills/mytasks-change" ]
   [ ! -e "$HOME/.claude/skills/pc-diagnostics" ]
   [ ! -e "$HOME/.agents/skills/pc-diagnostics" ]
+}
+
+@test "все относительные ссылки доставленного индекса ai-md ведут на существующие файлы" {
+  run "$TMP_DIR/install_agent_skills.sh" --apply local
+  [ "$status" -eq 0 ]
+  cd "$HOME/.config/ai-context"
+  for file in AI.md common/*.md agents/*.md; do
+    while IFS= read -r link; do
+      # Правила проекта mytasks на другие устройства не доставляются
+      case "$link" in http* | *mytasks.md) continue ;; *) ;; esac
+      [ -e "$(dirname "$file")/$link" ] || { echo "нет цели: $file -> $link"; return 1; }
+    done < <(grep -oE '\]\([^)#]+' "$file" | cut -c3-)
+  done
 }
 
 @test "существующие файлы агентов не меняются" {
