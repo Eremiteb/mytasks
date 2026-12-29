@@ -5,8 +5,8 @@ description: Объединение и очистка папок исполни�
 
 # Слияние папок библиотеки `/mnt/copy/Music`
 
-Проект: `/home/esimych/esimych-docs/mytasks`. Правила — в `ai-md/mytasks.md` и разделе `### split_by_dash.sh`
-в `README.md`; здесь процедура и решения пользователя. Отвечать по-русски.
+Проект: `/home/esimych/esimych-docs/mytasks`. Правила — в `ai-md/mytasks.md`, поведение
+скрипта — в `docs/split_by_dash.md`; здесь процедура и решения пользователя. Отвечать по-русски.
 
 ## Порядок работы (обязателен)
 1. **Анализ только чтением**: `python3 split_by_dash_analyze_music.py [N]` (статистика, кандидаты по паттернам). Ничего не менять.

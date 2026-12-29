@@ -141,6 +141,7 @@ EOF
     cmp "$base/infosec/reference.md" "$TMP_DIR/agent-skills/infosec/reference.md"
     cmp "$base/music-library-merge/SKILL.md" "$TMP_DIR/agent-skills/music-library-merge/SKILL.md"
     cmp "$base/trim-ai-docs/SKILL.md" "$TMP_DIR/agent-skills/trim-ai-docs/SKILL.md"
+    cmp "$base/trim-ai-docs/split_md.py" "$TMP_DIR/agent-skills/trim-ai-docs/split_md.py"
     cmp "$base/trim-ai-docs/measure.py" "$TMP_DIR/agent-skills/trim-ai-docs/measure.py"
     cmp "$base/mytasks-change/SKILL.md" "$TMP_DIR/agent-skills/mytasks-change/SKILL.md"
     cmp "$base/pc-diagnostics/SKILL.md" "$TMP_DIR/agent-skills/pc-diagnostics/SKILL.md"

@@ -128,7 +128,7 @@ build_payload() {
   local dry="$1" ai_doc doc_skills doc_projects doc_claude doc_codex doc_gemini
   local doc_work doc_code doc_access
   local claude_skill agents_skill plan_guard remind
-  local bp_skill infosec_skill infosec_ref mlm_skill change_skill pc_skill trim_skill trim_measure
+  local bp_skill infosec_skill infosec_ref mlm_skill change_skill pc_skill trim_skill trim_measure trim_split
   ai_doc="$(encode_ai_doc AI.md)"
   doc_skills="$(encode_ai_doc skills.md)"
   doc_projects="$(encode_ai_doc projects.md)"
@@ -150,11 +150,12 @@ build_payload() {
   pc_skill="$(encode_file pc-diagnostics/SKILL.md)"
   trim_skill="$(encode_file trim-ai-docs/SKILL.md)"
   trim_measure="$(encode_file trim-ai-docs/measure.py)"
-  printf 'DRY=%s\nAI_DOC=%s\nDOC_SKILLS=%s\nDOC_PROJECTS=%s\nDOC_CLAUDE=%s\nDOC_CODEX=%s\nDOC_GEMINI=%s\nCLAUDE_SKILL=%s\nAGENTS_SKILL=%s\nPLAN_GUARD=%s\nREMIND=%s\nBP_SKILL=%s\nINFOSEC_SKILL=%s\nINFOSEC_REF=%s\nMLM_SKILL=%s\nCHANGE_SKILL=%s\nPC_SKILL=%s\nTRIM_SKILL=%s\nTRIM_MEASURE=%s\nDOC_WORK=%s\nDOC_CODE=%s\nDOC_ACCESS=%s\n' \
+  trim_split="$(encode_file trim-ai-docs/split_md.py)"
+  printf 'DRY=%s\nAI_DOC=%s\nDOC_SKILLS=%s\nDOC_PROJECTS=%s\nDOC_CLAUDE=%s\nDOC_CODEX=%s\nDOC_GEMINI=%s\nCLAUDE_SKILL=%s\nAGENTS_SKILL=%s\nPLAN_GUARD=%s\nREMIND=%s\nBP_SKILL=%s\nINFOSEC_SKILL=%s\nINFOSEC_REF=%s\nMLM_SKILL=%s\nCHANGE_SKILL=%s\nPC_SKILL=%s\nTRIM_SKILL=%s\nTRIM_MEASURE=%s\nTRIM_SPLIT=%s\nDOC_WORK=%s\nDOC_CODE=%s\nDOC_ACCESS=%s\n' \
     "${dry}" "${ai_doc}" "${doc_skills}" "${doc_projects}" "${doc_claude}" "${doc_codex}" "${doc_gemini}" \
     "${claude_skill}" "${agents_skill}" "${plan_guard}" "${remind}" \
     "${bp_skill}" "${infosec_skill}" "${infosec_ref}" "${mlm_skill}" \
-    "${change_skill}" "${pc_skill}" "${trim_skill}" "${trim_measure}" \
+    "${change_skill}" "${pc_skill}" "${trim_skill}" "${trim_measure}" "${trim_split}" \
     "${doc_work}" "${doc_code}" "${doc_access}"
   cat <<'PAYLOAD'
 set -euo pipefail
@@ -239,6 +240,7 @@ skills_common() {
   put "${base}/music-library-merge/SKILL.md" "$MLM_SKILL"
   put "${base}/trim-ai-docs/SKILL.md" "$TRIM_SKILL"
   put "${base}/trim-ai-docs/measure.py" "$TRIM_MEASURE"
+  put "${base}/trim-ai-docs/split_md.py" "$TRIM_SPLIT"
   # Навыки рабочей машины на удалённых хостах не нужны
   if [ "$LOCAL" -eq 1 ]; then
     put "${base}/mytasks-change/SKILL.md" "$CHANGE_SKILL"

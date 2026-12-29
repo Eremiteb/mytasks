@@ -1,10 +1,9 @@
 # `check_mytasks.sh`: стартовая настройка и проверка
 
-Общие правила — [AI.md](../AI.md), проект — [mytasks.md](../mytasks.md). Опции — [README.md](../../README.md), раздел `check_mytasks.sh`.
+Общие правила — [AI.md](../AI.md), проект — [mytasks.md](../mytasks.md). Порядок работы, семейства ОС, задания и опции — [docs/check_mytasks.md](../../docs/check_mytasks.md); здесь — внутреннее устройство и правила правки.
 
 ## Порядок и ОС
 
-- Один скрипт для новой машины и регулярной проверки: ОС → самоустановка в автозагрузку (user-юнит `check-mytasks.service`, `--no-create --notify`) → `conf/check_mytasks.conf` с `MYTASKS_DIR` = каталог запуска (расхождение — предупреждение и правка до юнитов) → мастер отсутствующих конфигов (первый запуск) → зависимости → задания → таблица (`--status`, всегда).
 - `detect_family`: по `ID`, затем `ID_LIKE` из `/etc/os-release`: `arch`, `debian`, `redhat` (Fedora Atomic — `/run/ostree-booted`), `suse`, `alpine`, `void`, `gentoo`, `solus`, `nixos`; `PKG_MGR`. Нераспознанная ОС — `unknown` и `OS_NOTE`. Без systemd (`has_systemd`: `systemctl` и `/run/systemd/system`) юниты не создаются.
 - Новое семейство — в `detect_family`, `root_pkg`, `root_update`; при другом имени пакета — в `DEPS`.
 - Переносимость: шебанги `#!/usr/bin/env bash|python3` (исключения — `cloud_backup_qnap.sh`: `#!/opt/bin/bash`, `#!/bin/sh`); в юнитах `/usr/bin/env КОМАНДА`; GNU-утилиты (`find -printf`, `stat -c`) — зависимости `gnu:find`/`gnu:stat`.
@@ -45,7 +44,7 @@
 
 - `parse_example`/`write_conf`: описание — комментарии над переменной, умолчание — из примера с подстановкой; неизменённые строки копировать как есть (иначе `quote_value` экранирует `${HOME}`); массивы — по элементу на строку; файлы без переменных (`sources.conf`, JSON) — правкой текста. `cloud_backup_qnap.conf` мастером не предлагается (`CONF_WIZARD_SKIP`).
 - Вопросы `ui_yesno`/`ui_input`/`ui_text`/`ui_choice`: `zenity` → `kdialog` (у kdialog `--cancel-label`/третья кнопка работают только в `--yesnocancel`, проверено 2026-10-23) → терминал (`--ask`) → без терминала только предупреждения. `--yes` — всё обязательное без вопросов.
-- «Отмена» — только текущее окно (конфиг не создаётся, поле — по умолчанию). «Стоп» (zenity `--extra-button`, kdialog `--yesnocancel`, пункт списка, в терминале «стоп») → `STOP_RC` и `request_stop`: больше ничего не спрашивается и не меняется, печатается таблица.
+- «Отмена» и «Стоп» ведут себя, как описано там же. «Стоп» (zenity `--extra-button`, kdialog `--yesnocancel`, пункт списка, в терминале «стоп») → `STOP_RC` и `request_stop`: больше ничего не спрашивается и не меняется, печатается таблица.
 - `smart_default` — определимое на машине (`OS_FAMILY`). «Нет» запоминается на запуск (`HANDLED`, `SKIPPED_CONFS`).
 - Root-шаги — повторный запуск через `sudo -A`/`pkexec`/`sudo`: `__root-install-units`, `__root-install-file`, `__root-enable`, `__root-linger`, `__root-pkg`, `__root-update` (логи не пишутся).
 - Пользовательские службы входа — только `enable` (иначе `enable --now` ждёт oneshot с `sleep 60`); таймеры — `enable --now`.
