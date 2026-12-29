@@ -95,6 +95,7 @@ Usage:
 
 Доставляет индекс ai-md (AI.md, skills.md, projects.md, agents/*.md) и навыки model-routing, best-practices, infosec и music-library-merge для Claude Code,
 Codex и Gemini CLI на этом устройстве (local) и на удалённых хостах по ssh.
+Навыки mytasks-change и pc-diagnostics — только на этом устройстве (local).
 Подключает нативные хуки проверки плана и напоминания: Claude Code
 (PreToolUse/UserPromptSubmit), Codex (PreToolUse/UserPromptSubmit) и Gemini CLI
 (BeforeTool/BeforeAgent). Файлы AGENTS.md, CLAUDE.md и GEMINI.md не меняет.
@@ -126,7 +127,7 @@ encode_ai_doc() {
 build_payload() {
   local dry="$1" ai_doc doc_skills doc_projects doc_claude doc_codex doc_gemini
   local claude_skill agents_skill plan_guard remind
-  local bp_skill infosec_skill infosec_ref mlm_skill
+  local bp_skill infosec_skill infosec_ref mlm_skill change_skill pc_skill
   ai_doc="$(encode_ai_doc AI.md)"
   doc_skills="$(encode_ai_doc skills.md)"
   doc_projects="$(encode_ai_doc projects.md)"
@@ -141,10 +142,13 @@ build_payload() {
   infosec_skill="$(encode_file infosec/SKILL.md)"
   infosec_ref="$(encode_file infosec/reference.md)"
   mlm_skill="$(encode_file music-library-merge/SKILL.md)"
-  printf 'DRY=%s\nAI_DOC=%s\nDOC_SKILLS=%s\nDOC_PROJECTS=%s\nDOC_CLAUDE=%s\nDOC_CODEX=%s\nDOC_GEMINI=%s\nCLAUDE_SKILL=%s\nAGENTS_SKILL=%s\nPLAN_GUARD=%s\nREMIND=%s\nBP_SKILL=%s\nINFOSEC_SKILL=%s\nINFOSEC_REF=%s\nMLM_SKILL=%s\n' \
+  change_skill="$(encode_file mytasks-change/SKILL.md)"
+  pc_skill="$(encode_file pc-diagnostics/SKILL.md)"
+  printf 'DRY=%s\nAI_DOC=%s\nDOC_SKILLS=%s\nDOC_PROJECTS=%s\nDOC_CLAUDE=%s\nDOC_CODEX=%s\nDOC_GEMINI=%s\nCLAUDE_SKILL=%s\nAGENTS_SKILL=%s\nPLAN_GUARD=%s\nREMIND=%s\nBP_SKILL=%s\nINFOSEC_SKILL=%s\nINFOSEC_REF=%s\nMLM_SKILL=%s\nCHANGE_SKILL=%s\nPC_SKILL=%s\n' \
     "${dry}" "${ai_doc}" "${doc_skills}" "${doc_projects}" "${doc_claude}" "${doc_codex}" "${doc_gemini}" \
     "${claude_skill}" "${agents_skill}" "${plan_guard}" "${remind}" \
-    "${bp_skill}" "${infosec_skill}" "${infosec_ref}" "${mlm_skill}"
+    "${bp_skill}" "${infosec_skill}" "${infosec_ref}" "${mlm_skill}" \
+    "${change_skill}" "${pc_skill}"
   cat <<'PAYLOAD'
 set -euo pipefail
 put() {
@@ -226,6 +230,11 @@ skills_common() {
   put "${base}/infosec/SKILL.md" "$INFOSEC_SKILL"
   put "${base}/infosec/reference.md" "$INFOSEC_REF"
   put "${base}/music-library-merge/SKILL.md" "$MLM_SKILL"
+  # Навыки рабочей машины на удалённых хостах не нужны
+  if [ "$LOCAL" -eq 1 ]; then
+    put "${base}/mytasks-change/SKILL.md" "$CHANGE_SKILL"
+    put "${base}/pc-diagnostics/SKILL.md" "$PC_SKILL"
+  fi
 }
 found=0
 if [ -d "$HOME/.claude" ]; then
@@ -278,9 +287,9 @@ PAYLOAD
 run_host() {
   local host="$1" payload="$2" out line rc=0
   if [[ "${host}" == "local" ]]; then
-    out="$(bash -s 2>&1 <<<"${payload}")" || rc=$?
+    out="$(bash -s 2>&1 <<<"LOCAL=1"$'\n'"${payload}")" || rc=$?
   else
-    out="$(ssh "${SSH_OPTS[@]}" -- "${host}" bash -s 2>&1 <<<"${payload}")" || rc=$?
+    out="$(ssh "${SSH_OPTS[@]}" -- "${host}" bash -s 2>&1 <<<"LOCAL=0"$'\n'"${payload}")" || rc=$?
   fi
   while IFS= read -r line; do
     echo "  ${line}"

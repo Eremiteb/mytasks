@@ -139,6 +139,8 @@ EOF
     cmp "$base/infosec/SKILL.md" "$TMP_DIR/agent-skills/infosec/SKILL.md"
     cmp "$base/infosec/reference.md" "$TMP_DIR/agent-skills/infosec/reference.md"
     cmp "$base/music-library-merge/SKILL.md" "$TMP_DIR/agent-skills/music-library-merge/SKILL.md"
+    cmp "$base/mytasks-change/SKILL.md" "$TMP_DIR/agent-skills/mytasks-change/SKILL.md"
+    cmp "$base/pc-diagnostics/SKILL.md" "$TMP_DIR/agent-skills/pc-diagnostics/SKILL.md"
   done
   cmp "$HOME/.config/ai-context/AI.md" "$TMP_DIR/ai-md/AI.md"
   cmp "$HOME/.config/ai-context/skills.md" "$TMP_DIR/ai-md/skills.md"
@@ -155,6 +157,19 @@ EOF
   [ "$status" -eq 0 ]
   [[ "$output" != *"[готово]"* ]]
   cmp "$HOME/.config/ai-context/AI.md" "$TMP_DIR/ai-md/AI.md"
+}
+
+@test "навыки рабочей машины не ставятся на удалённый хост" {
+  # Заглушка ssh выполняет сценарий локально во временном HOME.
+  mkdir -p "$TMP_DIR/bin"
+  printf '#!/usr/bin/env bash\nexec bash -s\n' > "$TMP_DIR/bin/ssh"
+  chmod +x "$TMP_DIR/bin/ssh"
+  run env PATH="$TMP_DIR/bin:$PATH" "$TMP_DIR/install_agent_skills.sh" --apply remote-host
+  [ "$status" -eq 0 ]
+  [ -f "$HOME/.claude/skills/infosec/SKILL.md" ]
+  [ ! -e "$HOME/.claude/skills/mytasks-change" ]
+  [ ! -e "$HOME/.claude/skills/pc-diagnostics" ]
+  [ ! -e "$HOME/.agents/skills/pc-diagnostics" ]
 }
 
 @test "существующие файлы агентов не меняются" {
