@@ -145,6 +145,8 @@ EOF
     cmp "$base/trim-ai-docs/measure.py" "$TMP_DIR/agent-skills/trim-ai-docs/measure.py"
     cmp "$base/mytasks-change/SKILL.md" "$TMP_DIR/agent-skills/mytasks-change/SKILL.md"
     cmp "$base/pc-diagnostics/SKILL.md" "$TMP_DIR/agent-skills/pc-diagnostics/SKILL.md"
+    cmp "$base/strata-models/SKILL.md" "$TMP_DIR/agent-skills/strata-models/SKILL.md"
+    cmp "$base/strata-models/share_blocks.py" "$TMP_DIR/agent-skills/strata-models/share_blocks.py"
   done
   cmp "$HOME/.config/ai-context/AI.md" "$TMP_DIR/ai-md/AI.md"
   cmp "$HOME/.config/ai-context/skills.md" "$TMP_DIR/ai-md/skills.md"
@@ -177,6 +179,8 @@ EOF
   [ ! -e "$HOME/.claude/skills/mytasks-change" ]
   [ ! -e "$HOME/.claude/skills/pc-diagnostics" ]
   [ ! -e "$HOME/.agents/skills/pc-diagnostics" ]
+  [ ! -e "$HOME/.claude/skills/strata-models" ]
+  [ ! -e "$HOME/.agents/skills/strata-models" ]
 }
 
 @test "все относительные ссылки доставленного индекса ai-md ведут на существующие файлы" {

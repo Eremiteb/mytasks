@@ -11,4 +11,4 @@
 - `remind.py` — напоминание применять `model-routing` в начале каждого запроса: Claude и Codex — `UserPromptSubmit`, Gemini — `BeforeAgent` (JSON `additionalContext`); для остальных — текст. Напоминание не заменяет самостоятельную проверку агентом.
 - Codex загружает `~/.codex/hooks.json` только после просмотра и доверия в `/hooks` или Settings → Hooks; установщик этот шаг не обходит. Gemini — `~/.gemini/settings.json`, исполнит хуки, когда CLI установлен. Тайм-ауты: Gemini — миллисекунды, Claude/Codex — секунды.
 - Навыки `best-practices`, `infosec` (с `reference.md`), `music-library-merge` и `trim-ai-docs` (с `measure.py` и `split_md.py`) ставятся в `~/.claude/skills` и `~/.agents/skills` на всех хостах из `HOSTS`. Источники — `agent-skills/best-practices/`, `agent-skills/infosec/`, `agent-skills/music-library-merge/`, `agent-skills/trim-ai-docs/`; правятся только там.
-- `mytasks-change` и `pc-diagnostics` — только для хоста `local`: сценарий получает `LOCAL=1`, удалённые хосты — `LOCAL=0`.
+- `mytasks-change`, `pc-diagnostics` и `strata-models` (с `share_blocks.py`) — только для хоста `local`: сценарий получает `LOCAL=1`, удалённые хосты — `LOCAL=0`.

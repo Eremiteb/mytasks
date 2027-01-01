@@ -18,6 +18,7 @@
 - `trim-ai-docs` (с `measure.py` и `split_md.py`) — сокращение инструкций для ИИ и разделение толстых md по темам без потери правил и фактов. Источник `agent-skills/trim-ai-docs/`. Ставится туда же.
 - `mytasks-change` — чек-лист завершения правки в mytasks. Источник `agent-skills/mytasks-change/`. Ставится в те же каталоги, но только на рабочей машине.
 - `pc-diagnostics` — диагностика рабочего компьютера: журнал, службы, coredump, диски, звук, принтер. Источник `agent-skills/pc-diagnostics/`. Только на рабочей машине.
+- `strata-models` (с `share_blocks.py`) — файлы локальных моделей `/var/lib/strata`: установка, общие файлы, проверка, удаление. Источник `agent-skills/strata-models/`. Только на рабочей машине.
 
 ## Внешние навыки
 

@@ -6,7 +6,7 @@
 
 - Любые действия со Strata — через `stratactl`, сначала с `-n`/`--dry-run`, а не ручными `curl`, `systemctl` или правкой JSON. `sudo` и правило sudoers не нужны: юнит пользовательский.
 - Во время запуска `systemctl --user is-active strata.service` возвращает `activating`. Ожидание (`start`/`restart`) должно ждать `active` и ответа API, а не считать `activating` ошибкой или готовностью.
-- Модель менять только `stratactl model use ИМЯ`, ссылку `active.json` руками не править. Юнит и `stratactl.conf` должны указывать на одну и ту же ссылку.
+- Модель менять только `stratactl model use ИМЯ`, ссылку `active.json` руками не править. Файлы моделей ставить, переносить и удалять по навыку `strata-models`. Юнит и `stratactl.conf` должны указывать на одну и ту же ссылку.
 - Выгруженная модель — не сбой: состояние брать из `GET /health` (`loaded`). Строка «процесс не найден» — только при неизвестном `loaded`.
 - `POST /load` и `/unload` — с `Content-Type: application/json`, иначе сервер отвечает 415. `409` при `unload` — модель занята запросом.
 

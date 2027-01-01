@@ -75,19 +75,19 @@ jobs:
           [ "$fail" -eq 0 ] || exit 1
 
   python-check:
-    name: Python syntax + Ruff (stratactl)
+    name: Python syntax + Ruff (stratactl, strata-models)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
 
       - name: Python syntax check
         run: |
-          for f in ./*.py stratactl/*.py; do
+          for f in ./*.py stratactl/*.py agent-skills/strata-models/*.py; do
             python3 -m py_compile "$f" || { echo "SYNTAX FAIL: $f"; exit 1; }
           done
 
       # Python движка Strata (stratactl/*.py: замер strata_bench.py, трей stratactl_tray.py) —
       # Ruff с длиной строки 130 (у music_downloader свой .ruff.toml и свой workflow).
       # pipx есть в образе ubuntu-latest.
-      - name: Ruff (stratactl)
-        run: pipx run --spec "ruff==0.17.0" ruff check --line-length 130 stratactl/*.py
+      - name: Ruff (stratactl, strata-models)
+        run: pipx run --spec "ruff==0.17.0" ruff check --line-length 130 stratactl/*.py agent-skills/strata-models/*.py

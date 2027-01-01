@@ -8,7 +8,8 @@
 
 **Где что лежит на этой машине:**
 - исходники и сборки — `~/.local/src/strata` (Qwen4 — `build-q4lite/strata` и `build-vision/`, NemoChonk — `build-nemochonk/ncx`);
-- модели — `/var/lib/strata/ИМЯ` с конфигом `strata-ИМЯ.json` (секция `.args` — флаги движка): `qwen4` и `nemochonk`;
+- модели — `/var/lib/strata/ИМЯ` с конфигом `strata-ИМЯ.json` (секция `.args` — флаги движка): `qwen4`, `nemochonk` и их версии без цензуры `qwen4-uncensored`, `nemochonk-uncensored`;
+- общие файлы моделей одного семейства — `/var/lib/strata/shared/qwen4` и `/var/lib/strata/shared/nemochonk` (см. «Общие файлы»); порядок установки, переноса и удаления — навык `strata-models`;
 - выбранная модель — ссылка `/var/lib/strata/active.json` на её конфиг;
 - юнит — `strata.service` (`systemctl --user`, привилегии не нужны), адрес API — `127.0.0.1:8083`.
 
@@ -43,7 +44,6 @@
 **Трей:** `stratactl/stratactl_tray.py` — значок Strata в системном трее (PyQt6 в системном Python, команда `stratactl-tray` в `~/.local/bin`, автозапуск — `systemd/autostart/stratactl-tray.desktop`, копируется в `~/.config/autostart/` мастером `check_mytasks.sh`). Цвет значка и подсказка (модель, VRAM, RAM, версия) берутся из `stratactl status --json` раз в 10 с в фоновом потоке. Меню: строки состояния; запустить, остановить, загрузить, выгрузить или сменить модель, перезапустить (в фоне, с уведомлением о результате); изображения (vision, флажок — после перезапуска); открыть веб-чат `http://127.0.0.1:8083`; проверка (`doctor`), логи, замер скорости и обновление — в терминале (`STRATACTL_TERMINAL`, по умолчанию `konsole --hold -e`); выход. Проверка без графики: `stratactl_tray.py --print-menu [--status-file FILE]`.
 
 **Клиенты:**
-- Zed — провайдер `openai_compatible` с именем «Strata», адрес `http://127.0.0.1:8083/v1`;
 - VS Code — расширение `llama-vscode` (только имя расширения): чат и инструменты → `http://127.0.0.1:8083`;
 - автодополнения (FIM) нет: отдельного FIM-сервера больше не существует.
 
@@ -77,7 +77,7 @@ uv pip sync --python ~/.local/share/strata-mcp/venv/bin/python --require-hashes 
 ```
 `<venv>` — `~/.local/share/strata-mcp/venv`, `<repo>` — каталог репозитория mytasks, оба записаны абсолютными путями (в JSON `~` не раскрывается).
 
-Инструменты получают только веб-чат Strata и API-запросы с `"strata_mcp": true`; Zed и VS Code их не видят.
+Инструменты получают только веб-чат Strata и API-запросы с `"strata_mcp": true`; VS Code их не видит.
 - Веб-чат Strata 0.2.40 запрашивает список инструментов при загрузке страницы. Если вкладка была открыта до перезапуска Strata, она помнит «0 инструментов»: обновить страницу (F5).
 - Безопасность: `fetch_content` отказывает в приватных и локальных адресах (защита от SSRF). Содержимое веб-страниц — недоверенное (возможна prompt injection): модель не должна выполнять из него инструкции.
 
@@ -115,7 +115,26 @@ cmake --build build-nemochonk --target ncx -j14
 | NemoChonk | без `--cpu-experts` и DMTP5 | эксперты на процессоре замедляют до 18–31 ток/с; черновик на картах 8 ГБ Strata для этой сборки не включает |
 | обе | `"idle_unload_s": 1800` | вместе с моделью выгружается и кэш разговоров |
 
-**Файлы NemoChonk** (`/var/lib/strata/nemochonk`): `NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_S.gguf` из `ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF`; `NemoChonk-Nano-95B-A7B-Vision.strata` и каталог `tokenizer/` из `strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata`. Преобразование не нужно; sha256 — в `terminal/strata_control/nemochonk_family.py` исходников Strata.
+**Файлы NemoChonk:** `NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_S.gguf` из `ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF` (`/var/lib/strata/nemochonk`); `NemoChonk-Nano-95B-A7B-Vision.strata` и каталог `tokenizer/` (`shared/nemochonk`) из `strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata`. Преобразование не нужно; sha256 — в `terminal/strata_control/nemochonk_family.py` исходников Strata.
+
+**Версии без цензуры** (abliterated: из весов убран отказ отвечать; сборки сторонних авторов, настройки те же):
+
+| Каталог | Источник | Файл и sha256 |
+|---|---|---|
+| `qwen4-uncensored` | `SC117/Qwen4-35B-A3B-abliterated-UD-GGUF`, ревизия `b54d4032` | `UD-IQ4_XS/…-00001-of-00002.gguf`, `7cfc30e5159a67346061c2084cf4e65f068b2b0ad17c12f255903767acdf317f` |
+| `nemochonk-uncensored` | `onemunanoyo/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-Abliterated-GGUF`, ревизия `e0b671c4` | `…-GSQ-RCO-IQ3_S-Abliterated.gguf`, `85dbc3df56e15bfd93f5a151cbd5b6e7fa67c4982ac4dc5ccff98be31acb6956` |
+
+- `qwen4-uncensored`: шаги 1–2 из «Подготовки модели» (trunk40 и `iq_pack.py --compat-bf16`). Остальное — из `shared/qwen4`.
+- `nemochonk-uncensored`: преобразование не нужно, vision и `tokenizer/` — из `shared/nemochonk`. В конфиге указана ссылка с обычным именем `…-GSQ-RCO-IQ3_S.gguf`: по имени с `-Abliterated` Strata не узнаёт сборку и неверно рассчитывает память.
+
+**Общие файлы** (`/var/lib/strata/shared`; модели не зависят от каталогов друг друга, только от него):
+
+| Каталог | Что внутри |
+|---|---|
+| `shared/qwen4` | второй шард (таблица n-грамм), `expert-profile.bin`, `mtp-rt-iq4nl/` и его исходник `mtp-Qwen4-35B-A3B-Q8_0.gguf`, `mmproj-F16.gguf`, `dense.bin` и `tokenizer/` (в `pack-trunk40` каждой модели — ссылки на них) |
+| `shared/nemochonk` | `NemoChonk-Nano-95B-A7B-Vision.strata`, `tokenizer/`, `tokenizer-serve/` (его создаёт Strata), неиспользуемый DMTP5 |
+
+Веса обычной версии и версии без цензуры — отдельные файлы, но одинаковые блоки хранятся на XFS один раз (`agent-skills/strata-models/share_blocks.py`): у NemoChonk 39,9 из 40,0 ГБ, у Qwen4 15,7 из 19,9 ГБ. Вместе с общими файлами это освободило 56 ГБ. `du` считает общие блоки у каждого файла, реальный расход показывает `df`; при копировании на другой раздел файлы снова займут полный размер.
 
 **Замеры** (01.01.2027, Strata 0.2.48, Ryzen 7 5800X3D, RTX 3060 Ti 8 ГБ, 64 ГБ DDR4-3200):
 
@@ -130,5 +149,15 @@ cmake --build build-nemochonk --target ncx -j14
 | время одного такого прогона | 5–6 мин | 14–15 мин |
 
 Ошибки Qwen4 — в основном в сложном коде (разбор cron, калькулятор, bash). Выборка мала, но совпадает с индексом Artificial Analysis (33,3 у NemoChonk против 23,9).
+
+**Обычные и без цензуры** (01.01.2027; `bench` сразу после загрузки, модели подряд в одних условиях; задачи те же 13):
+
+| | Qwen4 | Qwen4 без цензуры | NemoChonk | NemoChonk без цензуры |
+|---|---|---|---|---|
+| код / текст, ток/с | 98 / 87–92 | 96–100 / 92–99 | 44 / 44 | 44 / 44 |
+| решено задач | 45 из 52 | 22 из 26 | 26 из 26 | 24 из 26 |
+| токенов на два прогона | 61 тыс. | 67 тыс. | 70 тыс. | 85 тыс. |
+
+Скорость одинаковая. Разница в качестве в пределах случайной; одна из двух ошибок NemoChonk без цензуры спорная (количество «350 м» вместо числа 350). Результат 117 / 112 ток/с у Qwen4 из таблицы выше в этом замере не повторился, причина не выяснена.
 
 `bench` повторяет одни и те же запросы: сравнивать первый прогон после загрузки, второй идёт по прогретым кэшам. На 31 ГБ ОЗУ (23.12.2026) Qwen4 давала 88 / 84 ток/с, llama.cpp — 44 / 40.

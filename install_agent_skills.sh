@@ -95,7 +95,7 @@ Usage:
 
 Доставляет индекс ai-md (AI.md, skills.md, projects.md, common/*.md, agents/*.md) и навыки model-routing, best-practices, infosec, music-library-merge и trim-ai-docs для Claude Code,
 Codex и Gemini CLI на этом устройстве (local) и на удалённых хостах по ssh.
-Навыки mytasks-change и pc-diagnostics — только на этом устройстве (local).
+Навыки mytasks-change, pc-diagnostics и strata-models — только на этом устройстве (local).
 Подключает нативные хуки проверки плана и напоминания: Claude Code
 (PreToolUse/UserPromptSubmit), Codex (PreToolUse/UserPromptSubmit) и Gemini CLI
 (BeforeTool/BeforeAgent). Файлы AGENTS.md, CLAUDE.md и GEMINI.md не меняет.
@@ -128,7 +128,7 @@ build_payload() {
   local dry="$1" ai_doc doc_skills doc_projects doc_claude doc_codex doc_gemini
   local doc_work doc_code doc_access
   local claude_skill agents_skill plan_guard remind
-  local bp_skill infosec_skill infosec_ref mlm_skill change_skill pc_skill trim_skill trim_measure trim_split
+  local bp_skill infosec_skill infosec_ref mlm_skill change_skill pc_skill trim_skill trim_measure trim_split strata_skill strata_share
   ai_doc="$(encode_ai_doc AI.md)"
   doc_skills="$(encode_ai_doc skills.md)"
   doc_projects="$(encode_ai_doc projects.md)"
@@ -151,12 +151,14 @@ build_payload() {
   trim_skill="$(encode_file trim-ai-docs/SKILL.md)"
   trim_measure="$(encode_file trim-ai-docs/measure.py)"
   trim_split="$(encode_file trim-ai-docs/split_md.py)"
-  printf 'DRY=%s\nAI_DOC=%s\nDOC_SKILLS=%s\nDOC_PROJECTS=%s\nDOC_CLAUDE=%s\nDOC_CODEX=%s\nDOC_GEMINI=%s\nCLAUDE_SKILL=%s\nAGENTS_SKILL=%s\nPLAN_GUARD=%s\nREMIND=%s\nBP_SKILL=%s\nINFOSEC_SKILL=%s\nINFOSEC_REF=%s\nMLM_SKILL=%s\nCHANGE_SKILL=%s\nPC_SKILL=%s\nTRIM_SKILL=%s\nTRIM_MEASURE=%s\nTRIM_SPLIT=%s\nDOC_WORK=%s\nDOC_CODE=%s\nDOC_ACCESS=%s\n' \
+  strata_skill="$(encode_file strata-models/SKILL.md)"
+  strata_share="$(encode_file strata-models/share_blocks.py)"
+  printf 'DRY=%s\nAI_DOC=%s\nDOC_SKILLS=%s\nDOC_PROJECTS=%s\nDOC_CLAUDE=%s\nDOC_CODEX=%s\nDOC_GEMINI=%s\nCLAUDE_SKILL=%s\nAGENTS_SKILL=%s\nPLAN_GUARD=%s\nREMIND=%s\nBP_SKILL=%s\nINFOSEC_SKILL=%s\nINFOSEC_REF=%s\nMLM_SKILL=%s\nCHANGE_SKILL=%s\nPC_SKILL=%s\nTRIM_SKILL=%s\nTRIM_MEASURE=%s\nTRIM_SPLIT=%s\nDOC_WORK=%s\nDOC_CODE=%s\nDOC_ACCESS=%s\nSTRATA_SKILL=%s\nSTRATA_SHARE=%s\n' \
     "${dry}" "${ai_doc}" "${doc_skills}" "${doc_projects}" "${doc_claude}" "${doc_codex}" "${doc_gemini}" \
     "${claude_skill}" "${agents_skill}" "${plan_guard}" "${remind}" \
     "${bp_skill}" "${infosec_skill}" "${infosec_ref}" "${mlm_skill}" \
     "${change_skill}" "${pc_skill}" "${trim_skill}" "${trim_measure}" "${trim_split}" \
-    "${doc_work}" "${doc_code}" "${doc_access}"
+    "${doc_work}" "${doc_code}" "${doc_access}" "${strata_skill}" "${strata_share}"
   cat <<'PAYLOAD'
 set -euo pipefail
 put() {
@@ -245,6 +247,8 @@ skills_common() {
   if [ "$LOCAL" -eq 1 ]; then
     put "${base}/mytasks-change/SKILL.md" "$CHANGE_SKILL"
     put "${base}/pc-diagnostics/SKILL.md" "$PC_SKILL"
+    put "${base}/strata-models/SKILL.md" "$STRATA_SKILL"
+    put "${base}/strata-models/share_blocks.py" "$STRATA_SHARE"
   fi
 }
 found=0
