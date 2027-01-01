@@ -6,7 +6,7 @@
 версию — в подсказке. Меню: запуск, остановка и перезапуск службы, переключение
 vision, веб-чат, проверка, логи, замер скорости и обновление Strata.
 
-Быстрые действия (запуск, остановка, перезапуск, загрузка и выгрузка модели, vision) выполняются в фоне с
+Быстрые действия (запуск, остановка, перезапуск, загрузка, выгрузка и смена модели, vision) выполняются в фоне с
 уведомлением о результате; долгие и интерактивные (проверка, логи, замер,
 обновление) открываются в терминале, где виден их прогресс.
 
@@ -154,6 +154,14 @@ def build_menu(status: dict | None, dry_run: bool = False) -> list[Item]:
     items.append(Item("Загрузить модель", action=["load"], enabled=state == "idle"))
     items.append(Item("Выгрузить модель", action=["unload"], enabled=state == "ok"))
     items.append(Item("Перезапустить", action=["restart"]))
+    profiles = _section(status, "profiles")
+    names = profiles.get("available")
+    if isinstance(names, list) and len(names) > 1:
+        active = profiles.get("active")
+        items.append(Item("Сменить модель", children=[
+            Item(str(name), action=["model", "use", str(name)], enabled=name != active, checked=name == active)
+            for name in names
+        ]))
     items.append(Item("", separator=True))
     items.append(Item(
         "Изображения (vision)",

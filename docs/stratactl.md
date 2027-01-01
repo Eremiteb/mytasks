@@ -4,12 +4,13 @@
 
 ## `stratactl.sh` — движок Strata
 
-Основная локальная модель — Qwen4-35B-A3B на собственном движке Strata (CUDA). Движок работает как пользовательский юнит `strata.service` с OpenAI-совместимым API на `http://127.0.0.1:8083`. Управление — `stratactl`: код в `stratactl/stratactl.sh`, общие `conf/` и `logs/` — в корне репозитория (`REPO_DIR` — каталог выше `stratactl/`). Ссылка `~/.local/bin/stratactl` создаётся `check_mytasks.sh` (задание `link`), если есть каталог `~/.local/src/strata`.
+Локальные модели Qwen4-35B-A3B и Mistral 5 NemoChonk Nano 95B работают на движках Strata (CUDA), одновременно — одна, выбранная. Движок работает как пользовательский юнит `strata.service` с OpenAI-совместимым API на `http://127.0.0.1:8083`. Управление — `stratactl`: код в `stratactl/stratactl.sh`, общие `conf/` и `logs/` — в корне репозитория (`REPO_DIR` — каталог выше `stratactl/`). Ссылка `~/.local/bin/stratactl` создаётся `check_mytasks.sh` (задание `link`), если есть каталог `~/.local/src/strata`.
 
 **Где что лежит на этой машине:**
-- исходники и сборки — `~/.local/src/strata` (движок — `build-q4lite/strata`, vision — `build-vision/`);
-- данные модели — `/var/lib/strata/qwen4`, конфиг движка — `/var/lib/strata/qwen4/strata-qwen4.json` (секция `.args` с флагами запуска);
-- юнит — `strata.service` (`systemctl --user`, привилегии не нужны), адрес API — `127.0.0.1:8083`, модель — `qwen4-35b-a3b-strata`.
+- исходники и сборки — `~/.local/src/strata` (Qwen4 — `build-q4lite/strata` и `build-vision/`, NemoChonk — `build-nemochonk/ncx`);
+- модели — `/var/lib/strata/ИМЯ` с конфигом `strata-ИМЯ.json` (секция `.args` — флаги движка): `qwen4` и `nemochonk`;
+- выбранная модель — ссылка `/var/lib/strata/active.json` на её конфиг;
+- юнит — `strata.service` (`systemctl --user`, привилегии не нужны), адрес API — `127.0.0.1:8083`.
 
 **Команды** (`stratactl help`; `-n`/`--dry-run` — только план `[dry-run] будет: …`, ставится перед командой; сначала запускать с `-n`):
 
@@ -17,6 +18,8 @@
 |---|---|
 | `status [--json]` | юнит, API, модель, движок, VRAM/RAM, версия, vision |
 | `start\|stop\|restart` | `systemctl --user`; `start`/`restart` ждут API (`HEALTH_TIMEOUT_SECS`) |
+| `model [list]` | установленные модели, `*` — выбранная |
+| `model use ИМЯ` | сменить модель (см. ниже) |
 | `load` | загрузить модель в движок (`POST /load`, около минуты; таймаут 600 с) |
 | `unload` | выгрузить модель (`POST /unload?wait=1`; ждёт текущий запрос до 300 с; если модель занята — отказ «повторите позже») |
 | `logs [-f] [-n N]`, `logs engine [-f] [-n N]` | журнал юнита (`journalctl --user`) или файл лога движка из конфига |
@@ -29,13 +32,15 @@
 | `update [--ref ТЕГ\|SHA] [--bench] [--force]` | `git fetch` исходников, `pip` (если изменились зависимости), сборка движка и vision, замена каталогов с откатом; без `--ref` — `STRATA_REF` (`latest-tag`) |
 | `menu`, `help` | интерактивное меню (без команды в терминале), справка |
 
-Опции: `--json` — машиночитаемый вывод (`status`). В `status --json` поле `api.loaded` (`true`/`false`, `null`, если API не ответил) и `model.lazy_load`, `model.idle_unload_s` из конфига.
+Опции: `--json` — машиночитаемый вывод (`status`). В `status --json` поле `api.loaded` (`true`/`false`, `null`, если API не ответил) и `model.lazy_load`, `model.idle_unload_s` из конфига; `profiles` — выбранная (`active`) и установленные (`available`) модели.
+
+**Смена модели.** `stratactl model use nemochonk` (обратно — `model use qwen4`), пункт «Сменить модель» в трее или в меню. Порядок: проверка конфига и файлов новой модели → ожидание текущего ответа (занятая модель — отказ, ничего не меняется) → замена ссылки `active.json` → перезапуск юнита → загрузка модели. Если новая модель не загрузилась, возвращается прежняя, код 1. Если юнит остановлен, меняется только ссылка. Кэш разговоров при смене теряется. Новая модель появляется в списке, когда есть каталог `/var/lib/strata/ИМЯ` с `strata-ИМЯ.json`. `config`, `vision`, `bench`, `doctor`, `logs engine` относятся к выбранной модели.
 
 **Загрузка по запросу.** В конфиге движка `"lazy_load": true` и `"idle_unload_s": 600`: Strata стартует без модели и выгружает её после 600 с простоя. Это освобождает около 22 ГБ ОЗУ и 7 ГБ VRAM; первый ответ после выгрузки ждёт загрузку, около минуты. `status` показывает «Модель: выгружена»; `load` и `unload` — ручная загрузка и выгрузка. В трее такое состояние — синий значок «модель выгружена, ждёт запроса» с пунктом «Загрузить модель».
 
-**Конфиг:** `conf/stratactl.conf` (пример — `conf/stratactl.conf.example`, создаётся мастером `check_mytasks.sh`): адрес API (`STRATA_URL`), юнит (`STRATA_UNIT`), каталог исходников (`STRATA_SRC`), конфиг движка (`STRATA_CONFIG`), геометрия сборки (`STRATA_GEOMETRY=q4_lite`), ref обновления (`STRATA_REF`), тайм-аут проверки запуска (`HEALTH_TIMEOUT_SECS`), число резервных копий конфига движка (`CONFIG_BACKUP_KEEP`, по умолчанию 10).
+**Конфиг:** `conf/stratactl.conf` (пример — `conf/stratactl.conf.example`, создаётся мастером `check_mytasks.sh`): адрес API (`STRATA_URL`), юнит (`STRATA_UNIT`), каталог исходников (`STRATA_SRC`), каталог моделей (`STRATA_MODELS_DIR`), ссылка на конфиг выбранной модели (`STRATA_CONFIG`, тот же путь — в юните), каталог сборки ncx (`NCX_BUILD_DIR`), геометрия сборки (`STRATA_GEOMETRY=q4_lite`), ref обновления (`STRATA_REF`), тайм-аут проверки запуска (`HEALTH_TIMEOUT_SECS`), число резервных копий конфига движка (`CONFIG_BACKUP_KEEP`, по умолчанию 10).
 
-**Трей:** `stratactl/stratactl_tray.py` — значок Strata в системном трее (PyQt6 в системном Python, команда `stratactl-tray` в `~/.local/bin`, автозапуск — `systemd/autostart/stratactl-tray.desktop`, копируется в `~/.config/autostart/` мастером `check_mytasks.sh`). Цвет значка и подсказка (модель, VRAM, RAM, версия) берутся из `stratactl status --json` раз в 10 с в фоновом потоке. Меню: строки состояния; запустить, остановить, загрузить или выгрузить модель, перезапустить (в фоне, с уведомлением о результате); изображения (vision, флажок — после перезапуска); открыть веб-чат `http://127.0.0.1:8083`; проверка (`doctor`), логи, замер скорости и обновление — в терминале (`STRATACTL_TERMINAL`, по умолчанию `konsole --hold -e`); выход. Проверка без графики: `stratactl_tray.py --print-menu [--status-file FILE]`.
+**Трей:** `stratactl/stratactl_tray.py` — значок Strata в системном трее (PyQt6 в системном Python, команда `stratactl-tray` в `~/.local/bin`, автозапуск — `systemd/autostart/stratactl-tray.desktop`, копируется в `~/.config/autostart/` мастером `check_mytasks.sh`). Цвет значка и подсказка (модель, VRAM, RAM, версия) берутся из `stratactl status --json` раз в 10 с в фоновом потоке. Меню: строки состояния; запустить, остановить, загрузить, выгрузить или сменить модель, перезапустить (в фоне, с уведомлением о результате); изображения (vision, флажок — после перезапуска); открыть веб-чат `http://127.0.0.1:8083`; проверка (`doctor`), логи, замер скорости и обновление — в терминале (`STRATACTL_TERMINAL`, по умолчанию `konsole --hold -e`); выход. Проверка без графики: `stratactl_tray.py --print-menu [--status-file FILE]`.
 
 **Клиенты:**
 - Zed — провайдер `openai_compatible` с именем «Strata», адрес `http://127.0.0.1:8083/v1`;
@@ -62,7 +67,7 @@ uv pip sync --python ~/.local/share/strata-mcp/venv/bin/python --require-hashes 
 ```
 Обновление: во входной файл `вход.in` записать строку `duckduckgo-mcp-server[browser]==ВЕРСИЯ`, выполнить `uv pip compile --generate-hashes --python-version 3.12 вход.in -o stratactl/mcp-requirements.lock`, затем `uv pip sync` заново. `uvx` не используется: при запуске ничего не скачивается из сети.
 
-Конфиг `/var/lib/strata/qwen4/strata-qwen4.json` (правка — `stratactl config edit`, затем `stratactl restart`):
+Конфиг каждой модели (правка выбранной — `stratactl config edit`, затем `stratactl restart`):
 ```json
 "mcp_servers": {
   "web": {"command": "<venv>/bin/python", "args": ["-I", "<repo>/stratactl/searxng_mcp.py"]},
@@ -78,14 +83,17 @@ uv pip sync --python ~/.local/share/strata-mcp/venv/bin/python --require-hashes 
 
 **Песочница юнита `strata.service`.** Помимо `NoNewPrivileges`, `PrivateTmp`, `LockPersonality`, `RestrictRealtime`, `RestrictSUIDSGID` и `RestrictAddressFamilies`, включены `ProtectSystem=strict`, `ProtectHome=read-only`, `SystemCallArchitectures=native`. Запись разрешена только в `ReadWritePaths=/var/lib/strata %h/.local/state/strata %h/.nv` (модели и журнал, состояние сервера, кэш CUDA JIT). `PrivateDevices` не включён: нужен доступ к GPU. Если Strata начнёт писать в новый каталог, его нужно добавить в `ReadWritePaths`, иначе запись получит отказ.
 
-**Сборка движка** (только геометрия `q4_lite`, CUDA sm_86):
+**Сборка движков** (Qwen4 — геометрия `q4_lite`, NemoChonk — `ncx`; CUDA sm_86):
 ```sh
 cmake -S engine -B build-q4lite -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_CUDA=ON -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_BUILD_TESTS=OFF -DCMAKE_CUDA_ARCHITECTURES=86 -DSTRATA_GEOMETRY=q4_lite
 cmake --build build-q4lite --target strata -j14
 cmake -S terminal/tools/vision -B build-vision -DSTRATA_PORTABLE=OFF
 cmake --build build-vision --target strata-vision -j14
+# NemoChonk (ncx)
+cmake -S engine/src/nemochonk -B build-nemochonk -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=86
+cmake --build build-nemochonk --target ncx -j14
 ```
-(Каталоги относительно `~/.local/src/strata`. Обычно это делает `stratactl update`.)
+(Каталоги относительно `~/.local/src/strata`. Обычно это делает `stratactl update`; `ncx` он пересобирает, только если каталог `build-nemochonk` уже есть.)
 
 **Подготовка модели.** Исходный GGUF — `unsloth/Qwen4-35B-A3B-GGUF`, квантование `UD-IQ4_XS`; второй шард передаётся как `--ple-gguf`. Порядок преобразования:
 1. `qwen4_split_gguf.py` → trunk40;

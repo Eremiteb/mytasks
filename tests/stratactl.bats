@@ -71,6 +71,7 @@ STRATA_URL="http://127.0.0.1:18083"
 STRATA_UNIT="strata.service"
 STRATA_SRC="$SRC"
 STRATA_CONFIG="$CFG"
+STRATA_MODELS_DIR="$TMP_DIR/models"
 HEALTH_TIMEOUT_SECS="2"
 BENCH_TIMEOUT_SECS="5"
 EOF
@@ -199,6 +200,9 @@ case "\$target" in
     mkdir -p "\$bin/bin"
     printf '#!/usr/bin/env bash\necho "vision 2.0"\n' > "\$bin/bin/strata-vision"
     chmod +x "\$bin/bin/strata-vision" ;;
+  ncx)
+    printf '#!/usr/bin/env bash\necho "ncx 2.0"\n' > "\$bin/ncx"
+    chmod +x "\$bin/ncx" ;;
   *) ;;
 esac
 EOF
@@ -603,6 +607,129 @@ arg_value() {
   [[ "$output" == *"выгрузка не удалась: HTTP 500"* ]]
 }
 
+# ---------------------------------------------------------------------------
+# model: выбор модели
+# ---------------------------------------------------------------------------
+
+# Две модели (qwen4 — выбрана, nemochonk) и ссылка active.json вместо обычного конфига
+two_models() {
+  local name
+  for name in qwen4 nemochonk; do
+    mkdir -p "$TMP_DIR/models/$name"
+    jq --arg n "$name" '.model_name = $n' "$CFG" > "$TMP_DIR/models/$name/strata-$name.json"
+  done
+  LINK="$TMP_DIR/models/active.json"
+  ln -s "$TMP_DIR/models/qwen4/strata-qwen4.json" "$LINK"
+  sed -i "s|^STRATA_CONFIG=.*|STRATA_CONFIG=\"$LINK\"|" "$WORK_DIR/conf/stratactl.conf"
+  echo '{"loaded":true}' > "$TMP_DIR/model_reply"
+  echo 200 > "$TMP_DIR/model_code"
+}
+
+linked_model() { basename "$(dirname "$(readlink -f "$LINK")")"; }
+
+@test "model: список моделей, выбранная отмечена; status --json отдаёт profiles" {
+  two_models
+  run ctl model
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"* qwen4 — qwen4"* ]]
+  [[ "$output" == *"  nemochonk — nemochonk"* ]]
+  run ctl status --json
+  [ "$(jq -r '.profiles.active' <<<"$output")" = qwen4 ]
+  [ "$(jq -c '.profiles.available' <<<"$output")" = '["nemochonk","qwen4"]' ]
+}
+
+@test "-n model use: план, ссылка и юнит не тронуты" {
+  two_models
+  run ctl -n model use nemochonk
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[dry-run] будет: выбрать модель «nemochonk»"* ]]
+  [ "$(linked_model)" = qwen4 ]
+  ! grep -qE 'systemctl .*restart|/unload|/load' "$CALLS"
+}
+
+@test "model use: выгрузка прежней, ссылка, перезапуск и загрузка новой" {
+  two_models
+  run ctl model use nemochonk
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"готово: работает модель «nemochonk»"* ]]
+  [ "$(linked_model)" = nemochonk ]
+  [ -L "$LINK" ]
+  [ "$(grep -oE '/unload|user restart|/load' "$CALLS" | tr '\n' ' ')" = "/unload user restart /load " ]
+  [ -z "$(find "$TMP_DIR/models" -name '.stratactl-link*')" ]
+}
+
+@test "model use: модель занята запросом — код 1, ничего не переключено" {
+  two_models
+  echo 409 > "$TMP_DIR/model_code"
+  run ctl model use nemochonk
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"повторите позже"* ]]
+  [ "$(linked_model)" = qwen4 ]
+  ! grep -q 'systemctl .*restart' "$CALLS"
+}
+
+@test "model use: новая модель не загрузилась — возвращена прежняя, код 1" {
+  two_models
+  echo '{"loaded":false}' > "$TMP_DIR/health_json"
+  echo 503 > "$TMP_DIR/model_code"
+  run ctl model use nemochonk
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"возврат прежней модели"* ]]
+  [ "$(linked_model)" = qwen4 ]
+  [ "$(grep -c 'systemctl .*restart' "$CALLS")" -eq 2 ]
+}
+
+@test "model use: юнит остановлен — меняется только ссылка, юнит не запускается" {
+  two_models
+  echo inactive > "$UNIT_STATE"
+  run ctl model use nemochonk
+  [ "$status" -eq 0 ]
+  [ "$(linked_model)" = nemochonk ]
+  ! grep -q 'systemctl .*start' "$CALLS"
+}
+
+@test "model use: нет файла модели — код 1 до переключения" {
+  two_models
+  jq '.tokenizer = "/нет/tokenizer"' "$TMP_DIR/models/nemochonk/strata-nemochonk.json" > "$TMP_DIR/x.json"
+  mv "$TMP_DIR/x.json" "$TMP_DIR/models/nemochonk/strata-nemochonk.json"
+  run ctl model use nemochonk
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"не хватает файлов: tokenizer: /нет/tokenizer"* ]]
+  [ "$(linked_model)" = qwen4 ]
+}
+
+@test "model use: неизвестное и недопустимое имя — код 2; обычный файл вместо ссылки — код 1" {
+  two_models
+  run ctl model use gpt
+  [ "$status" -eq 2 ]
+  run ctl model use ../qwen4
+  [ "$status" -eq 2 ]
+  rm "$LINK"
+  cp "$TMP_DIR/models/qwen4/strata-qwen4.json" "$LINK"
+  run ctl model use nemochonk
+  [ "$status" -eq 1 ]
+  [ ! -L "$LINK" ]
+}
+
+@test "config set-arg через ссылку: меняется файл модели, ссылка остаётся ссылкой" {
+  two_models
+  run ctl config set-arg --port 9
+  [ "$status" -eq 0 ]
+  [ -L "$LINK" ]
+  [[ "$(jq -c .args "$TMP_DIR/models/qwen4/strata-qwen4.json")" == *'"--port","9"'* ]]
+}
+
+@test "vision off → on для NemoChonk: ключ nemochonk_vision, флаг --vision не добавляется" {
+  jq '{model_name, exe, tokenizer, log, args: ["--ctx", "4096"], nemochonk_vision: "/m/v.strata"}' "$CFG" > "$TMP_DIR/n.json"
+  cp "$TMP_DIR/n.json" "$CFG"
+  run ctl vision off
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.nemochonk_vision // "нет"' "$CFG")" = нет ]
+  run ctl vision on
+  [ "$status" -eq 0 ]
+  [ "$(jq -S . "$CFG")" = "$(jq -S . "$TMP_DIR/n.json")" ]
+}
+
 @test "-n restart: systemctl не вызывается, печатается план" {
   run ctl -n restart
   [ "$status" -eq 0 ]
@@ -680,6 +807,17 @@ arg_value() {
   [ ! -e "$SRC/build-q4lite.new" ]
   grep -q 'systemctl --user stop strata.service' "$CALLS"
   grep -q 'systemctl --user start strata.service' "$CALLS"
+}
+
+@test "update: есть build-nemochonk — ncx пересобирается и заменяется вместе с остальными" {
+  mkdir -p "$SRC/build-nemochonk"
+  printf '#!/usr/bin/env bash\necho "ncx 1.0"\n' > "$SRC/build-nemochonk/ncx"
+  chmod +x "$SRC/build-nemochonk/ncx"
+  run ctl update --ref "$SHA_NEW"
+  [ "$status" -eq 0 ]
+  [[ "$("$SRC/build-nemochonk/ncx")" == *"2.0"* ]]
+  [[ "$("$SRC/build-nemochonk.prev/ncx")" == *"1.0"* ]]
+  [[ "$output" == *"build-nemochonk.prev"* ]]
 }
 
 @test "update: ошибка сборки — исходники возвращены на прежний коммит, каталоги не тронуты" {

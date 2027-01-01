@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # stratactl.sh — управление локальным движком Strata (юнит strata.service,
 # OpenAI-совместимый API на 127.0.0.1:8083): статус, запуск/остановка,
-# загрузка/выгрузка модели, логи, проверка окружения, правка конфига движка, переключение vision,
+# выбор модели, её загрузка/выгрузка, логи, проверка окружения, правка конфига движка, переключение vision,
 # замер скорости и обновление исходников с пересборкой и откатом.
 #
 # Юнит пользовательский (systemctl --user): привилегий и sudo не требуется.
@@ -33,9 +33,13 @@ LOG_TEMPLATE_FILE="${CONF_DIR}/log_template.conf"
 STRATA_URL="http://127.0.0.1:8083"
 STRATA_UNIT="strata.service"
 STRATA_SRC="${HOME}/.local/src/strata"
-STRATA_CONFIG="/var/lib/strata/qwen4/strata-qwen4.json"
+# Модели: ${STRATA_MODELS_DIR}/ИМЯ/strata-ИМЯ.json; STRATA_CONFIG — ссылка на конфиг выбранной (model use)
+STRATA_MODELS_DIR="/var/lib/strata"
+STRATA_CONFIG="/var/lib/strata/active.json"
 ENGINE_BUILD_DIR="build-q4lite"
 VISION_BUILD_DIR="build-vision"
+# Движок ncx (NemoChonk): update пересобирает его, только если каталог уже есть
+NCX_BUILD_DIR="build-nemochonk"
 STRATA_GEOMETRY="q4_lite"
 CUDA_ARCH="86"
 BUILD_JOBS="14"
@@ -56,6 +60,11 @@ if [[ -r "${LOG_TEMPLATE_FILE}" ]]; then
     # shellcheck source=/dev/null
     source "${LOG_TEMPLATE_FILE}"
 fi
+# Дальше STRATA_CONFIG — сам файл: правка через mv не должна заменить ссылку обычным файлом
+STRATA_CONFIG_LINK="${STRATA_CONFIG}"
+if [[ -L "${STRATA_CONFIG}" ]]; then
+    STRATA_CONFIG="$(readlink -m -- "${STRATA_CONFIG}")"
+fi
 LOG_SCHEMA_VERSION="${LOG_SCHEMA_VERSION:-1.0}"
 LOG_COMPAT_TARGETS="${LOG_COMPAT_TARGETS:-elk,opensearch,loki,graylog,splunk}"
 
@@ -73,6 +82,8 @@ DEPS_CHANGED=0
 # Имена каталогов, переставленных в текущем update: " имя имя " (для отката)
 SWAP_MOVED=""
 SWAP_INSTALLED=""
+# Каталоги сборок, которые меняет текущий update
+UPD_DIRS=()
 TMP_FILES=()
 cleanup_tmp() {
     if ((${#TMP_FILES[@]} > 0)); then
@@ -196,8 +207,15 @@ unit_cgroup() {
     systemctl --user show -p ControlGroup --value "${STRATA_UNIT}" 2>/dev/null || true
 }
 
+# Движок выбранной модели — .exe её конфига; без конфига — основной движок
 engine_path() {
-    printf '%s/%s/strata' "${STRATA_SRC}" "${ENGINE_BUILD_DIR}"
+    local exe
+    exe="$(cfg_value '.exe // ""')"
+    if [[ -n "${exe}" ]]; then
+        abs_path "${exe}"
+    else
+        printf '%s/%s/strata' "${STRATA_SRC}" "${ENGINE_BUILD_DIR}"
+    fi
 }
 
 # Процесс принадлежит юниту, если его cgroup совпадает с cgroup юнита
@@ -210,7 +228,7 @@ pid_in_unit() {
     return 1
 }
 
-# PID движка (процесс с путём ${STRATA_SRC}/${ENGINE_BUILD_DIR}/strata): сначала из юнита
+# PID движка (процесс с путём из engine_path): сначала из юнита
 engine_pid() {
     local want cg pid args first="" rc
     want="$(engine_path)"
@@ -296,7 +314,7 @@ cfg_value() {
 }
 
 cfg_require() {
-    [[ -f "${STRATA_CONFIG}" ]] || die "нет конфига ${STRATA_CONFIG}" 1
+    [[ -f "${STRATA_CONFIG}" ]] || die "нет конфига ${STRATA_CONFIG}; выбрать модель: stratactl model use ИМЯ" 1
     jq empty "${STRATA_CONFIG}" >/dev/null 2>&1 || die "конфиг ${STRATA_CONFIG} — не корректный JSON" 1
 }
 
@@ -307,16 +325,18 @@ cmd_status() {
     local ustate uen model api_ok=0 models_raw="" models_csv="" served=0 loaded=""
     local epid rss rss_b vram_pid gline used total util ram_kib ram_b disk_b
     local exe version commit vision_state="off" json_out has_vision disk_h
-    local lazy_load idle_s idle_note=""
+    local lazy_load idle_s idle_note="" profile profiles
     ustate="$(unit_state)"
     uen="$(unit_enabled)"
     model="$(cfg_value '.model_name // ""')"
     exe="$(cfg_value '.exe // ""')"
     [[ -n "${exe}" ]] && exe="$(abs_path "${exe}")"
-    has_vision="$(cfg_value 'if has("vision") then "1" else "0" end')"
+    has_vision="$(cfg_value 'if has("vision") or has("nemochonk_vision") then "1" else "0" end')"
     if [[ "${has_vision}" == "1" ]]; then vision_state="on"; fi
     lazy_load="$(cfg_value '.lazy_load // false')"
     idle_s="$(cfg_value '.idle_unload_s // 0')"
+    profile="$(model_active)"
+    profiles="$(model_names)"
 
     models_raw="$(curl -fsS --max-time 5 "${STRATA_URL}/v1/models" 2>/dev/null || true)"
     if [[ -n "${models_raw}" ]] && jq -e . <<<"${models_raw}" >/dev/null 2>&1; then
@@ -344,6 +364,7 @@ cmd_status() {
             ST_VRAM_PID="${vram_pid}" ST_GPU_USED="${used}" ST_GPU_TOTAL="${total}" ST_GPU_UTIL="${util}" \
             ST_RAM_KIB="${ram_kib}" ST_DISK="${disk_b}" ST_VERSION="${version}" ST_COMMIT="${commit}" \
             ST_VISION="${vision_state}" ST_LOADED="${loaded}" ST_LAZY="${lazy_load}" ST_IDLE="${idle_s}" \
+            ST_PROFILE="${profile}" ST_PROFILES="${profiles}" \
             jq -n '
             def num: if . == null or . == "" then null else (tonumber? // null) end;
             {
@@ -353,6 +374,7 @@ cmd_status() {
                     models: (env.ST_MODELS | split(",") | map(select(length > 0)))},
               model: {name: env.ST_MODEL, served: (env.ST_MODEL_SERVED == "1"),
                       lazy_load: (env.ST_LAZY == "true"), idle_unload_s: (env.ST_IDLE | num)},
+              profiles: {active: env.ST_PROFILE, available: (env.ST_PROFILES | split("\n") | map(select(length > 0)))},
               engine: {pid: (env.ST_EPID | num),
                        rss_bytes: ((env.ST_RSS_KIB | num) | if . == null then null else . * 1024 end),
                        vram_process_mib: (env.ST_VRAM_PID | num)},
@@ -527,6 +549,160 @@ cmd_unload() {
             err="$(model_error)"
             die "выгрузка не удалась: ${err}" 1
             ;;
+    esac
+}
+
+###############################################################################
+# КОМАНДЫ: выбор модели
+###############################################################################
+model_config() { printf '%s/%s/strata-%s.json' "${STRATA_MODELS_DIR}" "$1" "$1"; }
+
+# Имена установленных моделей, по одному в строке
+model_names() {
+    local dir name cfg
+    for dir in "${STRATA_MODELS_DIR}"/*/; do
+        name="$(basename -- "${dir}")"
+        cfg="$(model_config "${name}")"
+        if [[ -f "${cfg}" ]]; then printf '%s\n' "${name}"; fi
+    done
+}
+
+# Имя выбранной модели; пусто, если STRATA_CONFIG — не одна из установленных
+model_active() {
+    local names name cfg
+    names="$(model_names)"
+    while IFS= read -r name; do
+        cfg="$(model_config "${name}")"
+        if [[ "${cfg}" -ef "${STRATA_CONFIG}" ]]; then
+            printf '%s' "${name}"
+            return 0
+        fi
+    done <<<"${names}"
+}
+
+cmd_model_list() {
+    local names name active cfg title mark
+    names="$(model_names)"
+    [[ -n "${names}" ]] || die "в ${STRATA_MODELS_DIR} нет моделей (ИМЯ/strata-ИМЯ.json)" 1
+    active="$(model_active)"
+    while IFS= read -r name; do
+        cfg="$(model_config "${name}")"
+        title="$(jq -r '.model_name // "?"' "${cfg}" 2>/dev/null || true)"
+        mark=" "
+        if [[ "${name}" == "${active}" ]]; then mark="*"; fi
+        info "${mark} ${name} — ${title:-конфиг не читается}"
+    done <<<"${names}"
+}
+
+# Чего не хватает модели с конфигом $1: строки «метка: путь»; пусто — всё на месте.
+# Вызывать только в $(...): STRATA_CONFIG подменяется в подоболочке
+model_missing() {
+    local items label p
+    STRATA_CONFIG="$1"
+    items="$(jq -r -f "${JQ_DIR}/config_paths.jq" "${STRATA_CONFIG}")"
+    while IFS=$'\t' read -r label p; do
+        p="$(abs_path "${p}")"
+        if [[ ! -e "${p}" ]]; then printf '%s: %s\n' "${label}" "${p:-не задан}"; fi
+    done <<<"${items}"
+}
+
+# Атомарно направить ссылку STRATA_CONFIG_LINK на файл $1
+model_link() {
+    local dir tmp
+    dir="$(dirname -- "${STRATA_CONFIG_LINK}")"
+    tmp="$(mktemp -d -- "${dir}/.stratactl-link.XXXXXX")" || return 1
+    if ln -s -- "$1" "${tmp}/link" && mv -Tf -- "${tmp}/link" "${STRATA_CONFIG_LINK}"; then
+        rmdir -- "${tmp}"
+        return 0
+    fi
+    rm -rf -- "${tmp}"
+    return 1
+}
+
+# Перезапустить юнит и загрузить модель: при lazy_load ответ API ещё не значит, что движок работает
+model_activate() {
+    local rc err
+    # Переключения подряд не должны упираться в StartLimitBurst юнита
+    systemctl --user reset-failed "${STRATA_UNIT}" 2>/dev/null
+    systemctl --user restart "${STRATA_UNIT}" || return 1
+    wait_api
+    rc=$?
+    if ((rc != 0)); then return 1; fi
+    info "загрузка модели (с диска — до нескольких минут)"
+    model_post /load 600
+    rc=$?
+    if ((rc != 0)) || [[ "${MODEL_HTTP}" != "200" ]]; then
+        err="$(model_error)"
+        warn "модель не загрузилась: ${err}"
+        return 1
+    fi
+}
+
+cmd_model_use() {
+    local name="${1:-}" cfg active missing state loaded old="" rc
+    (($# == 1)) || die "использование: model use ИМЯ (список — stratactl model)" 2
+    [[ "${name}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "недопустимое имя модели: «${name}»" 2
+    cfg="$(model_config "${name}")"
+    [[ -f "${cfg}" ]] || die "нет модели «${name}»: ${cfg} (список — stratactl model)" 2
+    if [[ -e "${STRATA_CONFIG_LINK}" && ! -L "${STRATA_CONFIG_LINK}" ]]; then
+        die "STRATA_CONFIG (${STRATA_CONFIG_LINK}) — обычный файл, а для выбора модели нужна ссылка" 1
+    fi
+    active="$(model_active)"
+    if [[ "${name}" == "${active}" && -L "${STRATA_CONFIG_LINK}" ]]; then
+        info "модель «${name}» уже выбрана"
+        return 0
+    fi
+    jq empty "${cfg}" >/dev/null 2>&1 || die "конфиг ${cfg} — не корректный JSON" 1
+    missing="$(model_missing "${cfg}")"
+    [[ -z "${missing}" ]] || die "модели «${name}» не хватает файлов: ${missing//$'\n'/; }" 1
+
+    state="$(unit_state)"
+    act "model_use" "выбрать модель «${name}»: ${STRATA_CONFIG_LINK} → ${cfg}"
+    rc=$?
+    if ((rc != 0)); then
+        if [[ "${state}" == "active" ]]; then
+            act "model_restart" "дождаться текущего запроса, перезапустить ${STRATA_UNIT}, загрузить модель; при сбое — вернуть «${active:-прежнюю}»"
+        fi
+        return 0
+    fi
+    # Перезапуск оборвал бы текущий ответ: unload ждёт его, а занятая модель — отказ до переключения
+    loaded="$(api_loaded)"
+    if [[ "${state}" == "active" && "${loaded}" == "true" ]]; then cmd_unload; fi
+
+    if [[ -L "${STRATA_CONFIG_LINK}" ]]; then old="${STRATA_CONFIG}"; fi
+    model_link "${cfg}"
+    rc=$?
+    if ((rc != 0)); then die "не удалось обновить ссылку ${STRATA_CONFIG_LINK}" 1; fi
+    STRATA_CONFIG="${cfg}"
+    if [[ "${state}" != "active" ]]; then
+        info "выбрана модель «${name}»; ${STRATA_UNIT} не запущен — начнёт с неё после stratactl start"
+        return 0
+    fi
+    model_activate
+    rc=$?
+    if ((rc == 0)); then
+        info "готово: работает модель «${name}»"
+        return 0
+    fi
+    [[ -n "${old}" ]] || die "модель «${name}» не запустилась, прежней модели для отката нет" 1
+    warn "возврат прежней модели: ${old}"
+    model_link "${old}"
+    rc=$?
+    if ((rc != 0)); then die "не удалось вернуть ссылку ${STRATA_CONFIG_LINK} на ${old}" 1; fi
+    STRATA_CONFIG="${old}"
+    model_activate
+    rc=$?
+    if ((rc != 0)); then die "модель «${name}» не запустилась, прежняя тоже не отвечает: stratactl doctor" 1; fi
+    die "модель «${name}» не запустилась; работает прежняя" 1
+}
+
+cmd_model() {
+    local sub="${1:-list}"
+    if (($# > 0)); then shift; fi
+    case "${sub}" in
+        list) cmd_model_list ;;
+        use) cmd_model_use "$@" ;;
+        *) die "использование: model [list] | model use ИМЯ" 2 ;;
     esac
 }
 
@@ -799,9 +975,9 @@ cmd_vision() {
     cfg_require
     case "${mode}" in
         on)
-            has_sec="$(cfg_value 'if has("vision") or has("vision_disabled") then "1" else "0" end')"
+            has_sec="$(cfg_value 'if has("vision") or has("vision_disabled") or has("nemochonk_vision") or has("nemochonk_vision_disabled") then "1" else "0" end')"
             if [[ "${has_sec}" != "1" ]]; then
-                die "в конфиге нет секции vision (ни .vision, ни .vision_disabled)" 1
+                die "в конфиге нет секции vision (ни .vision, ни .nemochonk_vision, в том числе выключенных)" 1
             fi
             cfg_apply "vision on" "${JQ_DIR}/vision_on.jq"
             ;;
@@ -944,7 +1120,7 @@ swap_dirs() {
     local name cur prev new
     SWAP_MOVED=""
     SWAP_INSTALLED=""
-    for name in "${ENGINE_BUILD_DIR}" "${VISION_BUILD_DIR}"; do
+    for name in "${UPD_DIRS[@]}"; do
         cur="${STRATA_SRC}/${name}"
         prev="${cur}.prev"
         new="${cur}.new"
@@ -968,7 +1144,7 @@ start_and_wait() {
 # переставленные *.prev возвращаются на место. Ошибки — предупреждением.
 rollback_dirs() {
     local name cur prev
-    for name in "${ENGINE_BUILD_DIR}" "${VISION_BUILD_DIR}"; do
+    for name in "${UPD_DIRS[@]}"; do
         cur="${STRATA_SRC}/${name}"
         prev="${cur}.prev"
         if [[ "${SWAP_INSTALLED}" == *" ${name} "* ]]; then
@@ -982,7 +1158,7 @@ rollback_dirs() {
 
 cmd_update() {
     local ref="${STRATA_REF:-latest-tag}" bench=0 force=0 before="" after_req="" before_req
-    local engine_new vision_new rc_engine rc_vision rc
+    local engine_new vision_new ncx_new="" rc_engine rc_vision rc_ncx=0 rc
     while (($# > 0)); do
         case "$1" in
             --ref)
@@ -1014,15 +1190,21 @@ cmd_update() {
 
     engine_new="${STRATA_SRC}/${ENGINE_BUILD_DIR}.new"
     vision_new="${STRATA_SRC}/${VISION_BUILD_DIR}.new"
+    UPD_DIRS=("${ENGINE_BUILD_DIR}" "${VISION_BUILD_DIR}")
+    # Сервер и движки — из одних исходников: собранный ncx обновляется вместе с ними
+    if [[ -d "${STRATA_SRC}/${NCX_BUILD_DIR}" ]]; then
+        UPD_DIRS+=("${NCX_BUILD_DIR}")
+        ncx_new="${STRATA_SRC}/${NCX_BUILD_DIR}.new"
+    fi
     if [[ "${DRY_RUN}" -eq 1 ]]; then
         act "fetch" "git fetch --depth 1 origin ${UPD_FETCH} и checkout ${UPD_SHA:0:7} (${UPD_LABEL})"
         act "deps" "pip install -r terminal/requirements.txt, если файл изменился"
-        act "build" "cmake engine → ${engine_new} (target strata) и terminal/tools/vision → ${vision_new} (target strata-vision), CUDA sm_${CUDA_ARCH}; проверка --version и ldd"
-        act "swap" "остановить ${STRATA_UNIT}; ${ENGINE_BUILD_DIR} и ${VISION_BUILD_DIR} → *.prev (старый .prev удалить), *.new → рабочие; запустить и дождаться API; при сбое — откат"
+        act "build" "cmake engine → ${engine_new} (target strata) и terminal/tools/vision → ${vision_new} (target strata-vision)${ncx_new:+, engine/src/nemochonk → ${ncx_new} (target ncx)}, CUDA sm_${CUDA_ARCH}; проверка --version и ldd"
+        act "swap" "остановить ${STRATA_UNIT}; ${UPD_DIRS[*]} → *.prev (старый .prev удалить), *.new → рабочие; запустить и дождаться API; при сбое — откат"
         if ((bench == 1)); then
             act "bench" "замер до и после обновления"
         fi
-        info "откат: каталоги *.prev (${ENGINE_BUILD_DIR}.prev, ${VISION_BUILD_DIR}.prev)"
+        info "откат: каталоги *.prev (${UPD_DIRS[*]/%/.prev})"
         return 0
     fi
 
@@ -1059,7 +1241,7 @@ cmd_update() {
     fi
 
     info "== [3/5] Сборка движка и vision (прогресс — проценты cmake)"
-    rm -rf -- "${engine_new}" "${vision_new}"
+    rm -rf -- "${engine_new}" "${vision_new}" ${ncx_new:+"${ncx_new}"}
     log_json "INFO" "build" "${UPD_SHA:0:7} sm_${CUDA_ARCH} -j${BUILD_JOBS}"
     build_target "${STRATA_SRC}/engine" "${engine_new}" strata \
         -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_CUDA=ON -DSTRATA_NATIVE_EXPERTS=ON \
@@ -1075,14 +1257,27 @@ cmd_update() {
         restore_source
         die "сборка vision не удалась; исходники возвращены на ${CUR_SHA:0:7}" 1
     fi
-    # Обе проверки выполняются всегда: предупреждения по каждому бинарнику выводятся сразу
+    if [[ -n "${ncx_new}" ]]; then
+        build_target "${STRATA_SRC}/engine/src/nemochonk" "${ncx_new}" ncx \
+            -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CUDA_ARCHITECTURES=${CUDA_ARCH}"
+        rc=$?
+        if ((rc != 0)); then
+            restore_source
+            die "сборка ncx не удалась; исходники возвращены на ${CUR_SHA:0:7}" 1
+        fi
+    fi
+    # Все проверки выполняются всегда: предупреждения по каждому бинарнику выводятся сразу
     check_binary "${engine_new}/strata"
     rc_engine=$?
     check_binary "${vision_new}/bin/strata-vision"
     rc_vision=$?
-    if ((rc_engine != 0 || rc_vision != 0)); then
+    if [[ -n "${ncx_new}" ]]; then
+        check_binary "${ncx_new}/ncx"
+        rc_ncx=$?
+    fi
+    if ((rc_engine != 0 || rc_vision != 0 || rc_ncx != 0)); then
         restore_source
-        rm -rf -- "${engine_new}" "${vision_new}"
+        rm -rf -- "${engine_new}" "${vision_new}" ${ncx_new:+"${ncx_new}"}
         die "новая сборка не прошла проверку; исходники возвращены на ${CUR_SHA:0:7}, *.new удалены" 1
     fi
 
@@ -1091,7 +1286,7 @@ cmd_update() {
         restore_source
         die "systemctl --user stop ${STRATA_UNIT} не выполнен; каталоги не тронуты" 1
     fi
-    log_json "INFO" "swap" "${ENGINE_BUILD_DIR}, ${VISION_BUILD_DIR}"
+    log_json "INFO" "swap" "${UPD_DIRS[*]}"
     swap_dirs
     rc=$?
     if ((rc != 0)); then
@@ -1118,7 +1313,7 @@ cmd_update() {
         cmd_bench
         info "Скорость кодовой генерации: было ${before:-?} → стало ${BENCH_LAST_CODE:-?} ток/с"
     fi
-    info "откат: каталоги *.prev (${ENGINE_BUILD_DIR}.prev, ${VISION_BUILD_DIR}.prev)"
+    info "откат: каталоги *.prev (${UPD_DIRS[*]/%/.prev})"
 }
 
 ###############################################################################
@@ -1135,7 +1330,8 @@ stratactl — действия:
   1) запустить (start)        2) остановить (stop)        3) перезапустить (restart)
   4) логи юнита (-f)          5) логи движка (-f)         6) проверка (doctor)
   7) конфиг: показать         8) конфиг: изменить         9) vision on/off
- 10) замер скорости          11) обновить движок          0) выход
+ 10) замер скорости          11) обновить движок         12) сменить модель
+  0) выход
 EOF
         read -r -p "Выбор: " choice || return 0
         case "${choice}" in
@@ -1153,6 +1349,11 @@ EOF
                 ;;
             10) cmd_bench ;;
             11) cmd_update ;;
+            12)
+                cmd_model_list
+                read -r -p "имя модели: " a || return 0
+                cmd_model use "${a}"
+                ;;
             0|q|exit) return 0 ;;
             *) info "нет такого пункта" ;;
         esac
@@ -1171,6 +1372,8 @@ usage() {
 Сервис и логи:
   start|stop|restart           systemctl --user; start/restart ждут API (HEALTH_TIMEOUT_SECS)
   load                         загрузить модель в движок (POST /load, около минуты)
+  model [list]                 установленные модели (STRATA_MODELS_DIR), «*» — выбранная
+  model use ИМЯ                сменить модель: проверка файлов, перезапуск, загрузка; при сбое — прежняя
   unload                       выгрузить модель (POST /unload?wait=1; занятая модель — отказ)
   logs [-f] [-n N]             журнал юнита (journalctl --user)
   logs engine [-f] [-n N]      файл лога движка из конфига
@@ -1245,6 +1448,7 @@ case "${CMD}" in
     start|stop|restart) cmd_service "${CMD}"; rc=$? ;;
     load) cmd_load; rc=$? ;;
     unload) cmd_unload; rc=$? ;;
+    model) cmd_model "$@"; rc=$? ;;
     logs) cmd_logs "$@"; rc=$? ;;
     doctor) cmd_doctor; rc=$? ;;
     config) cmd_config "$@"; rc=$? ;;

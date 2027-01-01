@@ -6,13 +6,14 @@
 
 - Любые действия со Strata — через `stratactl`, сначала с `-n`/`--dry-run`, а не ручными `curl`, `systemctl` или правкой JSON. `sudo` и правило sudoers не нужны: юнит пользовательский.
 - Во время запуска `systemctl --user is-active strata.service` возвращает `activating`. Ожидание (`start`/`restart`) должно ждать `active` и ответа API, а не считать `activating` ошибкой или готовностью.
+- Модель менять только `stratactl model use ИМЯ`, ссылку `active.json` руками не править. Юнит и `stratactl.conf` должны указывать на одну и ту же ссылку.
 - Выгруженная модель — не сбой: состояние брать из `GET /health` (`loaded`). Строка «процесс не найден» — только при неизвестном `loaded`.
 - `POST /load` и `/unload` — с `Content-Type: application/json`, иначе сервер отвечает 415. `409` при `unload` — модель занята запросом.
 
 ## Конфиг, сборка, обновление
 
-- Флаги и секции `strata-qwen4.json` менять только командами `config set-arg`, `config unset-arg`, `config edit` и `vision on|off`; действует после `restart`.
-- Другую геометрию, кроме `q4_lite`, не собирать без решения пользователя.
+- Флаги и секции конфига модели (`strata-ИМЯ.json`) менять только командами `config set-arg`, `config unset-arg`, `config edit` и `vision on|off`; действует после `restart`.
+- Собраны геометрия `q4_lite` (Qwen4) и `ncx` (NemoChonk, решение пользователя от 01.01.2027); другие движки не собирать без его решения.
 - Откат `update` не откатывает Python-зависимости. При проблемах — `.venv/bin/pip install -r terminal/requirements.txt`.
 - После `update` проверить `stratactl doctor`: файлы модели могут потребовать пересборки по порядку из `docs/stratactl.md`. Результаты `bench` сравнивать с замерами там же на этом железе.
 

@@ -12,10 +12,15 @@ STRATA_UNIT="strata.service"
 STRATA_SRC="${HOME}/.local/src/strata"
 ENGINE_BUILD_DIR="build-q4lite"
 VISION_BUILD_DIR="build-vision"
+# Движок ncx (NemoChonk): update пересобирает его, только если каталог уже есть
+NCX_BUILD_DIR="build-nemochonk"
 
 # Конфиг движка: аргументы strata, токенизатор, имя модели, секция vision.
 # Пути моделей берутся только отсюда, в коде их нет.
-STRATA_CONFIG="/var/lib/strata/qwen4/strata-qwen4.json"
+# Модель — каталог ${STRATA_MODELS_DIR}/ИМЯ с конфигом strata-ИМЯ.json; STRATA_CONFIG — ссылка на конфиг
+# выбранной модели, её меняет «stratactl model use ИМЯ» (тот же путь — в strata.service).
+STRATA_MODELS_DIR="/var/lib/strata"
+STRATA_CONFIG="/var/lib/strata/active.json"
 
 # Геометрия и архитектура CUDA для сборки, число потоков
 STRATA_GEOMETRY="q4_lite"

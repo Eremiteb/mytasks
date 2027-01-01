@@ -118,3 +118,19 @@ EOF2
   [[ "$output" == *"Загрузить модель  <disabled; bg: stratactl load>"* ]]
   [[ "$output" == *"Выгрузить модель  <bg: stratactl unload>"* ]]
 }
+
+@test "трей --print-menu: две модели — подменю «Сменить модель», выбранная отмечена; одна — подменю нет" {
+  cat > "$STATUS_FILE" <<'EOF2'
+{"unit":{"active":"active","enabled":"enabled"},"api":{"up":true,"loaded":true},
+ "model":{"name":"qwen4","served":true},
+ "profiles":{"active":"qwen4","available":["nemochonk","qwen4"]},"vision":true}
+EOF2
+  run python3 "$TRAY" --print-menu --status-file "$STATUS_FILE"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Сменить модель"* ]]
+  [[ "$output" == *"  [ ] nemochonk  <bg: stratactl model use nemochonk>"* ]]
+  [[ "$output" == *"  [x] qwen4  <disabled; bg: stratactl model use qwen4>"* ]]
+  sed -i 's/"nemochonk",//' "$STATUS_FILE"
+  run python3 "$TRAY" --print-menu --status-file "$STATUS_FILE"
+  [[ "$output" != *"Сменить модель"* ]]
+}
