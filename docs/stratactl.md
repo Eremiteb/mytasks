@@ -44,8 +44,27 @@
 **Трей:** `stratactl/stratactl_tray.py` — значок Strata в системном трее (PyQt6 в системном Python, команда `stratactl-tray` в `~/.local/bin`, автозапуск — `systemd/autostart/stratactl-tray.desktop`, копируется в `~/.config/autostart/` мастером `check_mytasks.sh`). Цвет значка и подсказка (модель, VRAM, RAM, версия) берутся из `stratactl status --json` раз в 10 с в фоновом потоке. Меню: строки состояния; запустить, остановить, загрузить, выгрузить или сменить модель, перезапустить (в фоне, с уведомлением о результате); изображения (vision, флажок — после перезапуска); открыть веб-чат `http://127.0.0.1:8083`; проверка (`doctor`), логи, замер скорости и обновление — в терминале (`STRATACTL_TERMINAL`, по умолчанию `konsole --hold -e`); выход. Проверка без графики: `stratactl_tray.py --print-menu [--status-file FILE]`.
 
 **Клиенты:**
-- VS Code — расширение `llama-vscode` (только имя расширения): чат и инструменты → `http://127.0.0.1:8083`;
+- VS Code, встроенный чат (основной) — поставщик «Custom Endpoint», см. ниже;
+- VS Code, расширение `llama-vscode` (только имя расширения) — запасной чат: `endpoint_chat` и `endpoint_tools` → `http://127.0.0.1:8083`, `env_start_last_used` выключен, иначе расширение восстанавливает удалённый llama.cpp;
 - автодополнения (FIM) нет: отдельного FIM-сервера больше не существует.
+
+**Встроенный чат VS Code** (проверено на 1.151). Модель описана в `~/.config/Code/User/chatLanguageModels.json`:
+```json
+{"name": "Strata", "vendor": "customendpoint", "apiType": "chat-completions", "models": [{
+  "id": "strata", "name": "Strata (выбранная в stratactl)", "url": "http://127.0.0.1:8083/v1/chat/completions",
+  "toolCalling": true, "vision": true, "thinking": true, "contextWindow": 262144, "maxOutputTokens": 32768,
+  "modelOptions": {"temperature": null, "top_p": null}}]}
+```
+Запись одна на все модели: имя в запросе сервер не учитывает, отвечает выбранная `stratactl model use`. `null` в `modelOptions` оставляет параметры генерации из конфига модели. Настройки в `settings.json`:
+
+| Настройка | Значение | Зачем |
+|---|---|---|
+| `chat.defaultModel` | `strata` | модель новых бесед; нужен короткий `id`, полный путь `customendpoint/Strata/strata` не срабатывает |
+| `chat.defaultToCopilotHarness`, `chat.editor.preferCopilotHarness` | `false` | иначе беседа открывается в режиме Copilot CLI со своей моделью |
+| `chat.utilityModel`, `chat.utilitySmallModel` | `customendpoint/strata` | заголовки бесед и другие служебные запросы — тоже локально; действует и при выборе модели Copilot |
+| `chat.byokUtilityModelDefault` | `mainAgent` | запасное значение; без двух строк выше первый заголовок уходил в Copilot |
+
+Первый запрос к выгруженной модели ждёт загрузку около двух минут, VS Code его не обрывает. Режим агента отправляет около 35 тыс. токенов инструкций: первый шаг у NemoChonk занимает 20–40 с.
 
 **Веб-поиск (MCP).** DuckDuckGo с этого IP отвечает страницей проверки на бота (HTTP 202, anomaly); капчу обходить не будем, поэтому поиск идёт через локальный SearXNG. Веб-чат Strata получает два MCP-сервера:
 - `web` — `stratactl/searxng_mcp.py` (инструмент `search`; `SEARXNG_URL`, по умолчанию `http://127.0.0.1:8888`; таймаут 20 с, ответ не больше 2 МБ);
