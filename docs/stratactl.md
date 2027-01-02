@@ -44,8 +44,7 @@
 **Трей:** `stratactl/stratactl_tray.py` — значок Strata в системном трее (PyQt6 в системном Python, команда `stratactl-tray` в `~/.local/bin`, автозапуск — `systemd/autostart/stratactl-tray.desktop`, копируется в `~/.config/autostart/` мастером `check_mytasks.sh`). Цвет значка и подсказка (модель, VRAM, RAM, версия) берутся из `stratactl status --json` раз в 10 с в фоновом потоке. Меню: строки состояния; запустить, остановить, загрузить, выгрузить или сменить модель, перезапустить (в фоне, с уведомлением о результате); изображения (vision, флажок — после перезапуска); открыть веб-чат `http://127.0.0.1:8083`; проверка (`doctor`), логи, замер скорости и обновление — в терминале (`STRATACTL_TERMINAL`, по умолчанию `konsole --hold -e`); выход. Проверка без графики: `stratactl_tray.py --print-menu [--status-file FILE]`.
 
 **Клиенты:**
-- VS Code, встроенный чат (основной) — поставщик «Custom Endpoint», см. ниже;
-- VS Code, расширение `llama-vscode` (только имя расширения) — запасной чат: `endpoint_chat` и `endpoint_tools` → `http://127.0.0.1:8083`, `env_start_last_used` выключен, иначе расширение восстанавливает удалённый llama.cpp;
+- VS Code — встроенный чат, поставщик «Custom Endpoint», см. ниже;
 - автодополнения (FIM) нет: отдельного FIM-сервера больше не существует.
 
 **Встроенный чат VS Code** (проверено на 1.151). Модель описана в `~/.config/Code/User/chatLanguageModels.json`:
