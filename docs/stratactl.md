@@ -65,6 +65,14 @@
 
 Первый запрос к выгруженной модели ждёт загрузку около двух минут, VS Code его не обрывает. Режим агента отправляет около 35 тыс. токенов инструкций: первый шаг у NemoChonk занимает 20–40 с.
 
+**Игры и видеопамять.** Модель и тяжёлая игра вместе не помещаются в 8 ГБ. Нехватка видеопамяти 02.01.2027 дважды подвесила драйвер nvidia-open 620.85.02: в `journalctl -k` — `GspRmAlloc failed`, у движка — «CUDA-capable device(s) is/are busy or unavailable». Перезапуск Strata не помогает, нужна перезагрузка. Поэтому на время игры службу выключает GameMode, `~/.config/gamemode.ini`, раздел `[custom]`:
+```ini
+start=systemctl --user stop strata.service
+end=systemctl --user reset-failed strata.service
+end=systemctl --user start strata.service
+```
+Это действует для игр, запущенных через GameMode: в Steam — параметр запуска `gamemoderun %command%`; `~/Games/vodka/linux/run.sh` регистрирует себя сам (`gamemoded -r$$`). Во время игры чат VS Code со Strata отвечает ошибкой соединения.
+
 **Веб-поиск (MCP).** DuckDuckGo с этого IP отвечает страницей проверки на бота (HTTP 202, anomaly); капчу обходить не будем, поэтому поиск идёт через локальный SearXNG. Веб-чат Strata получает два MCP-сервера:
 - `web` — `stratactl/searxng_mcp.py` (инструмент `search`; `SEARXNG_URL`, по умолчанию `http://127.0.0.1:8888`; таймаут 20 с, ответ не больше 2 МБ);
 - `page` — `duckduckgo-mcp-server` 0.7.0 ради `fetch_content` (`--fetch-backend auto`: при 403 повтор через curl_cffi). Его собственный `search` тоже виден модели (Strata не умеет скрывать отдельные инструменты) и отвечает «No results»; модель переходит на `web__search`.
